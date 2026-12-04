@@ -31,6 +31,17 @@ clean installation. The patch-set SHA-256 is part of the embedded build identity
 - I: show DeepSeek CNY estimates, tariffs and balances in RUB using the Bank of
   Russia's daily rate. Load it only when a cost or balance needs conversion.
   When the rate is unavailable, keep the original CNY amount.
+- J: open model selection with Alt+M, filter across providers, and prioritize
+  recently used models. Refresh an existing quick DeepSeek setup from `/setup`.
+- K: place Project overview in the launchpad action row and group its actions
+  into centered, bracketed buttons with theme-aware focus.
+- L: identify full-screen navigation in Chat and composite the outgoing and
+  incoming terminal cells before Ink's normal diff. The builder includes
+  `runtime/window-transition.mjs` alongside the application entry.
+- M: add Russian to the settings field, the language picker and command
+  completion. The bundled dictionaries in `runtime/locales` translate the
+  main interface and devneya screens. Untranslated upstream messages use
+  their English copy.
 
 The bootstrap calls the RC.2 CLI's exported `runCli`, passing the verified
 `resolvedProfile` installation hook through its forwarded profile options, with

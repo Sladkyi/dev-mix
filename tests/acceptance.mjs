@@ -10,6 +10,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {Terminal} from './pty.mjs';
 import {startMockProvider,MOCK_API_KEY} from './mock-provider.mjs';
 import {configureProvider} from './provider-ui.mjs';
+import {checkBpmnWorkflow} from './bpmn-ui.mjs';
 
 const execute=promisify(execFile);
 const flags=Object.fromEntries(process.argv.slice(2).reduce((a,s,i,x)=>{if(s.startsWith('--'))a.push([s.slice(2),x[i+1]]);return a;},[]));
@@ -193,6 +194,43 @@ try{
   assert(provider.requests.some(r=>JSON.stringify(r.body?.messages??[]).includes('DEVNEYA_CHILD_TURN')));assert(resultText(requests).includes('DEVNEYA_STREAM_COMPLETE')||resultText(requests).includes('DEVNEYA_MOCK_COMPLETE'));
  });
  await record('package-installation',async()=>{
+  await terminal.enter('/skills');
+  await terminal.until(t=>['analytics-data-quality','analytics-kpi','analytics-report'].every(name=>t.screen.text().includes(name)));
+  terminal.write('\x1b');await delay(200);
+  const dataset=join(workspace,'analytics-fixture.csv');
+  writeFileSync(dataset,'period,orders,visits\nPreviewOnly,12,100\n');
+  await terminal.enter('/project');
+  await terminal.until(t=>t.screen.text().includes('Project overview')&&t.screen.text().includes('analytics-fixture.csv'));
+  terminal.write('\t');await delay(200);
+  for(let row=0;row<8&&!terminal.screen.text().includes('› analytics-fixture.csv');row++){
+   terminal.write('\x1b[B');await delay(100);
+  }
+  await terminal.until(/› analytics-fixture\.csv/);
+  terminal.write('\r');await terminal.until(t=>t.screen.text().includes('Run analysis')&&t.screen.text().includes('PreviewOnly'));
+  terminal.write('\x1b[B');await terminal.until(/Metric\*/);
+  terminal.write('\t');await delay(150);
+  const metric='DEVNEYA_ANALYTICS_METRIC = orders / visits';
+  await terminal.enter(metric);
+  await terminal.enter('November versus October');
+  terminal.write('\t');await terminal.until(/› Run analysis/);
+  const marker='DEVNEYA_ANALYTICS_DONE';
+  const firstRequest=provider.requests.length;
+  queueResponse(metric,()=>completion(marker));
+  terminal.write('\r');await terminal.until(new RegExp(marker));
+  const messages=provider.requests.slice(firstRequest).find(r=>r.body?.tools?.length)?.body.messages;
+  const submitted=JSON.stringify(messages??[]);
+  assert.match(submitted,/analytics-fixture\.csv/);
+  assert.match(submitted,/November versus October/);
+  assert.match(submitted,/Use the same definition in both periods/);
+  assert.doesNotMatch(submitted,/PreviewOnly/);
+  assert.equal(readFileSync(dataset,'utf8'),'period,orders,visits\nPreviewOnly,12,100\n');
+  await terminal.until(t=>!t.screen.text().toLowerCase().includes('esc to interrupt'));
+  await terminal.enter('/project');
+  await terminal.until(/KPI comparison · analytics/);
+  terminal.write('\t');await delay(150);terminal.write('\t');await delay(150);terminal.write('\r');
+  await terminal.until(t=>t.screen.text().includes('Open source chat')&&t.screen.text().includes(marker));
+  terminal.write('\x1b');await delay(150);terminal.write('\x1b');await delay(150);
+  await checkBpmnWorkflow(terminal, workspace);
   await quit();const manifestPath=join(app,'data/profiles/devneya/package.json');const before=await hash(manifestPath);const lock=await hash(join(doctor.runtimeRoot,'app/package-lock.json'));const original=readFileSync(join(app,'data/profiles/devneya/cordis.patch.yml'),'utf8');
   const rows=loadPatches();rows.push({id:'tool-plugin-manager',disabled:false});writePatches(rows);await open();
   try{
@@ -215,6 +253,26 @@ try{
   const sessionId=currentSessionId();assert(sessionId);await quit();await open(['--resume',sessionId]);assert.equal(currentSessionId(),sessionId);
   const requests=await turn('DEVNEYA_RESUMED');assert(requests.some(r=>JSON.stringify(r.body?.messages??[]).includes('DEVNEYA_PERSISTED')));
   terminal.write('/resume');await delay(250);terminal.write('\r');await terminal.until(/This terminal hosts several sessions|Type to search sessions|Workspaces.*History/);terminal.write('\x1b');await delay(250);await turn('DEVNEYA_SESSION_BROWSER');
+  await terminal.enter('/project');
+  await terminal.until(t=>['› + New chat','НИИГАЗЭКОНОМИКА','Вопрос по проекту','Проверить ошибку','Пройти тест-кейс'].every(label=>t.screen.text().includes(label)));
+  terminal.resize(48,15);
+  await terminal.until(t=>['[1]','Вопрос по проекту','› + New chat','Esc Back'].every(label=>t.screen.text().includes(label)));
+  terminal.resize(120,40);
+  await terminal.until(t=>t.screen.text().includes('Сверка с требованиями'));
+  terminal.write('\r');
+  await terminal.until(t=>['Projects','Conversations','Message the assistant'].every(label=>t.screen.text().includes(label)));
+  terminal.write('\x0f');await terminal.until(/Existing folder/);
+  await terminal.enter('Assistant Acceptance');
+  terminal.write('\r');await terminal.until(/› Save/);
+  terminal.write('\r');await terminal.until(/Assistant Acceptance\s+\/\s+New conversation/);
+  assert.equal(readdirSync(join(app,'data/assistant-projects')).length,1);
+  await turn('DEVNEYA_ASSISTANT_CHAT');
+  terminal.write('\x0e');await terminal.until(t=>t.screen.text().includes('Send a message to start')&&!t.screen.text().includes('DEVNEYA_ASSISTANT_CHAT'));
+  terminal.write('\t');await delay(150);terminal.write('\t');await delay(150);
+  terminal.write('\x1b[B');await delay(150);terminal.write('\r');
+  await terminal.until(/DEVNEYA_ASSISTANT_CHAT_DEVNEYA_STREAM_COMPLETE/);
+  terminal.write('\x1b');await delay(200);await quit();await open(['--resume',sessionId]);
+  assert.equal(currentSessionId(),sessionId);
  });
  await record('restart',async()=>{
   const sessionId=currentSessionId();const oldOwner=JSON.parse(readFileSync(join(app,'tui/session-mounts.json'),'utf8')).owners[0].pid;

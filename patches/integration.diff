@@ -179,6 +179,24 @@
          process.stdout.write(`dsh-tui: already the latest version (${target.current}).\n`);
 --- a/@deepseek-harness-tui/dsh-tui/lib/types/dsh-adapter/plugin.js
 +++ b/@deepseek-harness-tui/dsh-tui/lib/types/dsh-adapter/plugin.js
+@@ -51,7 +51,7 @@
+ import { shouldOfferOnboarding } from '../onboardingPrefs.js';
+ import { resolveSessionCwd } from '../utils/workspaceRoot.js';
+ import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, checkForTuiUpdate, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveTuiUpdateTarget, restartTui, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord } from '../update.js';
+-import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js';
++import { getLang, isLang, LANGS, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js';
+ import { applyBtwContextBudget, applyBtwContextTurns, applyCodeFrameStyle, applyCompanionSkin, applyImageBacking, applyMathImageBacking, applyMathImageScale, applyMathRendering, applyMermaidDiagrams, applyPageMargin, applySidePanelOpen, applySidePanelRatio, applySidePanelSplitEnabled, BTW_CONTEXT_BUDGET_MAX, BTW_CONTEXT_BUDGET_MIN, BTW_CONTEXT_TURNS_MAX, BTW_CONTEXT_TURNS_MIN, DEFAULT_PAGE_MARGIN, DEFAULT_SIDE_PANEL_IDS, DEFAULT_STATUS_BAR, isPageMarginMode, normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeSidePanelPanels, normalizeStatusBar, normalizeToolBackground, parsePageMarginSpec, resolveMathRendering, SIDE_PANEL_ID_PATTERN } from '../tuiDisplayPrefs.js';
+ import { draftComboConflicts, effectiveComboString, parseComboDraft, setKeymapOverrides, SHORTCUT_ACTIONS, } from '../utils/keymap.js';
+ import { attachHerdrIntegration } from '../herdr.js';
+@@ -1156,7 +1156,7 @@
+             // No default on purpose: an unset `lang` keeps the field showing
+             // the effective language (see the section's format below) and lets
+             // cordis.yml / lang.json keep their precedence.
+-            lang: Schema.union(['zh', 'en']),
++            lang: Schema.union(LANGS),
+             // Same no-default rule: unset keeps cordis.yml's `fullscreen`
+             // decisive; set overrides it from the next boot on.
+             fullscreen: Schema.boolean(),
 @@ -2260,12 +2260,16 @@
          // The kernel picker's SDK install wizard (a dim row's Enter): the surface of
          // whichever row the user picked, looked up by id — the manifest says what to
@@ -340,15 +358,43 @@
  	if (required.size > 0) throw new StartupError(startupDiagnostic(binName, failures, required), failures.map(({ entry, outcome }) => ({
 --- a/dsh-working-activity/lib/types/lang.js
 +++ b/dsh-working-activity/lib/types/lang.js
-@@ -28,7 +28,7 @@
+@@ -26,9 +26,10 @@
+ import { homedir } from 'node:os';
+ import { join } from 'node:path';
  /** The languages shipped with the plugin, in display order. */
- export const LANGS = ['zh', 'en'];
+-export const LANGS = ['zh', 'en'];
++export const LANGS = ['zh', 'en', 'ru'];
  /** The dsh-tui prefs file this plugin mirrors (shared language contract). */
 -const LANG_FILE = join(homedir(), '.dsh-tui', 'lang.json');
 +const LANG_FILE = join(process.env.DEVNEYA_TUI_HOME || join(homedir(), '.dsh-tui'), 'lang.json');
++import ru from '../../../../locales/ru-activity.json' with { type: 'json' };
  const dict = {
      // ── ⏵ self-narration contract (system prompt, /lang aware) ──────────
      'narrate-instruction': {
+@@ -73,19 +74,20 @@
+     if (override !== 'auto')
+         return override;
+     const env = process.env.DSH_TUI_LANG;
+-    if (env === 'zh' || env === 'en')
++    if (isLang(env))
+         return env;
+     return readLangFile() ?? detectLocaleLang();
+ }
+ /** Translate a dictionary key, substituting `{{name}}` placeholders. */
+ export function t(key, params = {}) {
+     const entry = dict[key];
+-    const template = entry?.[langNow()] ?? key;
++    const language = langNow();
++    const template = (language === 'ru' ? ru[key] ?? entry?.en : entry?.[language]) ?? key;
+     return template.replace(/\{\{(\w+)\}\}/g, (match, name) => name in params ? String(params[name]) : match);
+ }
+ /** Is a value a valid shipped language code? */
+ export function isLang(value) {
+-    return value === 'zh' || value === 'en';
++    return LANGS.includes(value);
+ }
+ /**
+  * How long one filesystem probe is trusted. Long enough that a 500 ms status
 --- a/@deepseek-harness-tui/dsh-tui/lib/types/tips.js
 +++ b/@deepseek-harness-tui/dsh-tui/lib/types/tips.js
 @@ -411,8 +411,8 @@
@@ -441,10 +487,60 @@
          const actionAnswer = await ask({
              questions: [optionQuestion('action', t('provider-q-action'), [
                      { label: t('provider-opt-action-add'), description: t('provider-opt-action-add-desc') },
-@@ -117,6 +119,65 @@
+@@ -117,6 +119,113 @@
   * protocol, model discovery + selection, confirm, then persist with
   * credential rollback. Esc anywhere cancels with nothing written.
   */
++const DEEPSEEK_ROUTE = 'deepseek';
++const DEEPSEEK_URL = 'https://api.deepseek.com';
++const DEEPSEEK_API = 'openai-completions';
++
++function savedDeepSeekRoute(host) {
++    return host.listConfiguredProviders().find(row => row.route === DEEPSEEK_ROUTE &&
++        row.ref === deriveKeyRef(DEEPSEEK_ROUTE) && row.baseURL === DEEPSEEK_URL &&
++        row.api === DEEPSEEK_API && !row.hasCustomHeaders && row.modelEntries?.length > 0);
++}
++
++async function discoverDeepSeekModels(host, apiKey) {
++    const rows = await host.discoverModels({
++        baseURL: DEEPSEEK_URL, api: DEEPSEEK_API, apiKey, signal: AbortSignal.timeout(10000),
++    }).catch(() => []);
++    const byId = new Map(rows.map(row => [row.id, row]));
++    const families = [
++        ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-chat'],
++        ['deepseek-v4-pro', 'deepseek-reasoner'],
++    ];
++    return families.map(ids => ids.find(id => byId.has(id))).filter(Boolean)
++        .map(id => ({ id, ...capsOf(byId.get(id)) }));
++}
++
++async function refreshDeepSeekModels(host, notify) {
++    const saved = savedDeepSeekRoute(host);
++    if (saved === undefined)
++        return 'failed';
++    const apiKey = host.envValue(saved.ref) ?? await host.readCredential(saved.ref);
++    if (!apiKey) {
++        notify(t('devneya-setup-check-failed'), { color: 'warning' });
++        return 'failed';
++    }
++    notify(t('devneya-setup-checking'));
++    const available = await discoverDeepSeekModels(host, apiKey);
++    if (available.length === 0) {
++        notify(t('devneya-setup-check-failed'), { color: 'warning' });
++        return 'failed';
++    }
++    const current = savedDeepSeekRoute(host);
++    if (current === undefined)
++        return 'failed';
++    const ids = new Set(current.modelEntries.map(model => model.id));
++    const additions = available.filter(model => !ids.has(model.id));
++    if (additions.length > 0) {
++        await host.mutateProfile(DEEPSEEK_ROUTE, [{ op: 'set', path: ['models'], value: [...current.modelEntries, ...additions] }]);
++    }
++    notify(t('devneya-setup-refreshed'), { color: 'success' });
++    return 'updated';
++}
++
 +export async function askQuickSetup(ask, host) {
 +    const route = 'deepseek';
 +    const ref = deriveKeyRef(route);
@@ -454,6 +550,7 @@
 +    const answer = await ask({
 +        questions: [optionQuestion('setup', t('devneya-setup-title'), [
 +                ...(canAddDeepSeek ? [{ label: 'DeepSeek' }] : []),
++                ...(savedDeepSeekRoute(host) ? [{ label: t('devneya-setup-refresh') }] : []),
 +                { label: other },
 +                { label: skip },
 +            ], { hideCustomInput: true })],
@@ -466,13 +563,13 @@
 +    const route = 'deepseek';
 +    const ref = deriveKeyRef(route);
 +    const selected = setupChoice ?? await askQuickSetup(ask, host);
++    if (selected === t('devneya-setup-refresh'))
++        return refreshDeepSeekModels(host, notify);
 +    if (selected === t('devneya-setup-other'))
 +        return runAddFlow(deps);
 +    if (selected !== 'DeepSeek')
 +        return 'cancelled';
 +
-+    const baseURL = 'https://api.deepseek.com';
-+    const api = 'openai-completions';
 +    for (let attempt = 0; attempt < MAX_RETRY; attempt += 1) {
 +        const keyAnswer = await ask({
 +            questions: [{ ...textQuestion('apikey', t('devneya-setup-key'), t('devneya-setup-key-help')), secret: true }],
@@ -481,11 +578,8 @@
 +        if (apiKey === '')
 +            continue;
 +        notify(t('devneya-setup-checking'));
-+        const rows = await host.discoverModels({
-+            baseURL, api, apiKey, signal: AbortSignal.timeout(10000),
-+        }).catch(() => []);
-+        const model = ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-chat', 'deepseek-v4-pro', 'deepseek-reasoner']
-+            .find(id => rows.some(row => row.id === id));
++        const models = await discoverDeepSeekModels(host, apiKey);
++        const model = models[0]?.id;
 +        if (model === undefined) {
 +            notify(t('devneya-setup-check-failed'), { color: 'warning', timeoutMs: 8000 });
 +            continue;
@@ -494,7 +588,7 @@
 +            notify(t('provider-route-exists-warning'), { color: 'warning' });
 +            return 'failed';
 +        }
-+        if (!await saveProvider(host, notify, route, { apiKeyEnv: ref, baseURL, api, models: [{ id: model }] }, ref, false, apiKey))
++        if (!await saveProvider(host, notify, route, { apiKeyEnv: ref, baseURL: DEEPSEEK_URL, api: DEEPSEEK_API, models }, ref, false, apiKey))
 +            return 'failed';
 +        if (!deps.working())
 +            await deps.switchModel(route, model);
@@ -507,7 +601,7 @@
  async function runAddFlow(deps) {
      const { host, ask, notify, pushLocal } = deps;
      // ── 1. mode ────────────────────────────────────────────────────────
-@@ -282,17 +343,6 @@
+@@ -282,17 +391,6 @@
          notify(t('provider-cancelled'));
          return 'cancelled';
      }
@@ -525,7 +619,7 @@
      const profile = buildProfile({
          isCatalog,
          ref,
-@@ -304,28 +354,8 @@
+@@ -304,28 +402,8 @@
          catalogDiscovery: discovery.catalog,
          capabilityEntries: capabilities.entries,
      });
@@ -555,7 +649,7 @@
      // ── 9. success: transcript summary + optional live switch ──────────
      pushLocal('/provider', [
          ...summaryLines,
-@@ -347,6 +377,42 @@
+@@ -347,6 +425,42 @@
          }
      }
      return 'added';
@@ -600,7 +694,15 @@
   * The edit branch of `/provider`: pick a configured route, then open the
 --- a/@deepseek-harness-tui/dsh-tui/lib/types/screens/Chat.js
 +++ b/@deepseek-harness-tui/dsh-tui/lib/types/screens/Chat.js
-@@ -35,7 +35,7 @@
+@@ -12,6 +12,7 @@
+ import { hasPath } from '../dsh-adapter/settingsEditor.js';
+ import { planReload } from '../reload.js';
+ import { AlternateScreen, Box, Image, Text, InputCaret, useInput, ScrollBox, useTheme, useTerminalSize } from '../ui.js';
++import { useWindowLayer } from '../../../../../../window-transition.mjs';
+ import { usePageInset } from '../components/PageMargin.js';
+ import { POINTER } from '../terminal-utils/figures.js';
+ import { previousCodePoint } from '../components/AgentMessageComposer.js';
+@@ -35,7 +36,7 @@
  const MATH_PREVIEW_SCALE = 2;
  const MATH_PREVIEW_MAX_COLUMNS = 480;
  const MATH_PREVIEW_MAX_ROWS = 64;
@@ -609,7 +711,7 @@
  import { useKernelPicker } from './chat/useKernelPicker.js';
  import { useModelPicker } from './chat/useModelPicker.js';
  import { useBackendChannels } from './chat/useBackendChannels.js';
-@@ -77,7 +77,7 @@
+@@ -77,7 +78,7 @@
  import { AutoRecapRow } from '../components/AutoRecapRow.js';
  import { CompactionStatusRow } from '../components/CompactionStatusRow.js';
  import { BalanceReportRow } from '../components/BalanceReportRow.js';
@@ -618,7 +720,16 @@
  import { LoadedContextPanel } from '../components/LoadedContextPanel.js';
  import { formatCostReport, StatusLine } from './StatusLine.js';
  import { channelContextOccupancy } from './StatusMetrics.js';
-@@ -499,8 +499,11 @@
+@@ -455,7 +456,7 @@
+         });
+     };
+     const modelPicker = useModelPicker({
+-        channel, models, providers: providerInfos, recents: modelProviderTabs ? modelRecents : undefined, open: overlay.kind === 'model',
++        channel, models, providers: providerInfos, recents: modelProviderTabs ? modelRecents : undefined, open: overlay.kind === 'model', quickSearch: process.env.DEVNEYA_MANAGED_BUILD === '1',
+         onCancel: () => dispatchOverlay({ type: 'close-if', kind: 'model' }),
+         onPick: (model, effort) => {
+             dispatchOverlay({ type: 'close-if', kind: 'model' });
+@@ -499,8 +500,11 @@
      // A channel still starting its session (in-process DSH kernel) holds the two
      // DSH boot screens (home, guide) until `ready`; the effect after
      // `settingsOpen` opens them then.
@@ -631,7 +742,7 @@
          : undefined);
      const [supervisorOpen, setSupervisorOpen] = React.useState(openHomeOnBoot === true && launchpadOnBoot !== true && !recoveryRemountOnBoot && channel.ready !== false);
      /**
-@@ -730,13 +733,13 @@
+@@ -730,13 +734,13 @@
       * The first-run guide. Renders above the launchpad (see the prop docs): a
       * launch that needs setup has not answered the launchpad's question yet.
       */
@@ -647,7 +758,7 @@
      /**
       * 品牌档（`branding.ts`）：设置项 `dsh-tui.brand`（`auto` = 跟后端）与当前
       * 后端 id（`backendCapabilities.backendId`，boot 时即定）的合成。开屏词、
-@@ -812,6 +815,21 @@
+@@ -812,6 +816,21 @@
          if (held.home)
              setSupervisorOpen(true);
      }, [channelReady, channelStartupFailed, settingsOpen, treeOpen]);
@@ -669,7 +780,7 @@
      /** 99h / 999 次的"求 star"开屏弹窗（`usageStats` 记账，一档只弹一次）：
       * 只在启动时判定一次——回合进行中、或已有整屏界面在开（如开机首页），
       * 这一轮不弹也**不记账**，留给下一次启动。`starPrompt` 是测试缝：传
-@@ -2383,6 +2401,40 @@
+@@ -2383,6 +2402,40 @@
          if (draft.trim() !== '')
              controller.append(draft);
      });
@@ -710,7 +821,16 @@
      /**
       * The screen's command dispatcher. Every entry point reaches this one
       * closure — PromptInput's `onRunCommand`, the completion menu, this screen's
-@@ -2809,42 +2861,9 @@
+@@ -2550,7 +2603,7 @@
+                 setHelpOpen(false);
+                 dispatchOverlay({
+                     type: 'open',
+-                    overlay: { kind: 'lang', index: getLang() === 'zh' ? 0 : 1 },
++                    overlay: { kind: 'lang', index: LANGS.indexOf(getLang()) },
+                 });
+                 return true;
+             }
+@@ -2809,42 +2862,9 @@
                  });
                  return true;
              }
@@ -755,7 +875,7 @@
              case 'thinking':
                  setHelpOpen(false);
                  dispatchOverlay({
-@@ -3064,9 +3083,15 @@
+@@ -3064,9 +3084,15 @@
                  // oxlint-disable-next-line typescript/no-unnecessary-condition -- partial embedder channels omit the report
                  const report = channel.costReport;
                  if (report !== undefined) {
@@ -773,7 +893,7 @@
                      return true;
                  }
                  // 金额与拆解：主会话按模型分桶 + 子代理按各自 (provider, model) 分桶；
-@@ -3081,18 +3106,21 @@
+@@ -3081,18 +3107,21 @@
                  // 金额行与末尾口径共用同一判定：有已计价金额才显示金额行与"估算非账单"
                  // 文案；无金额（无用量 / 全部未计价）只解释 token（#1089）。
                  const hasAmount = estimate !== undefined && estimate.total > 0;
@@ -803,7 +923,7 @@
                  return true;
              }
              case 'balance': {
-@@ -3147,6 +3175,10 @@
+@@ -3147,6 +3176,10 @@
                  return true;
              }
              case 'setup': {
@@ -814,7 +934,40 @@
                  // `/setup` re-runs the first-run guide. Unlike the boot path this is
                  // an EXPLICIT request, so it opens unconditionally — a user who typed
                  // it has already decided the wizard is what they want. It reuses the
-@@ -5313,7 +5345,14 @@
+@@ -4317,6 +4350,14 @@
+             }
+             return;
+         }
++        if (managedSetup && (overlay.kind === 'none' || overlay.kind === 'model') && actionMatches('modelPicker', input, key)) {
++            if (overlay.kind === 'model')
++                modelPicker.cancel();
++            else
++                runCommand('model');
++            event.stopImmediatePropagation();
++            return;
++        }
+         if (overlay.kind === 'model') {
+             if (actionMatches('sidePanel', input, key) || actionMatches('sidePanelZoom', input, key)) {
+                 if (sidePanel.handleKey(input, key, event))
+@@ -4328,7 +4369,7 @@
+             const confirm = isPlainReturnInput(input, key) && now - lastModalEnterAtRef.current >= 80;
+             if (confirm)
+                 lastModalEnterAtRef.current = now;
+-            modelPicker.handleKey(input, key, confirm);
++            modelPicker.handleKey(input, key, confirm, event.isPasted === true);
+             event.stopImmediatePropagation();
+             return;
+         }
+@@ -4867,7 +4908,7 @@
+         }
+         if (overlay.kind === 'lang') {
+             if (key.upArrow || key.downArrow) {
+-                dispatchOverlay({ type: 'move', delta: key.upArrow ? -1 : 1, count: 2 });
++                dispatchOverlay({ type: 'move', delta: key.upArrow ? -1 : 1, count: LANGS.length });
+             }
+             else if (plainReturn) {
+                 const lang = LANGS[overlay.index];
+@@ -5313,7 +5354,14 @@
      const questionPanelNode = questionSnapshot !== null ? (_jsx(AskUserQuestionPanel, { question: questionSnapshot.question, position: questionSnapshot.position, total: questionSnapshot.total, answered: questionSnapshot.answered, initialDraft: questionSnapshot.draft, onAnswer: selection => {
              if (!questionStore.stillCurrent(questionSnapshot.key))
                  return;
@@ -829,9 +982,107 @@
          }, onCancel: () => questionStore.cancelCurrent(), onEscape: draft => {
              // Esc means "back" once a later question is showing, including when
              // → and Esc share one stdin batch and this panel was mounted for
+@@ -5394,7 +5442,7 @@
+                             return;
+                         dispatchOverlay({ type: 'set-index', kind: 'workspace-flow', index });
+                         runWorkspaceFlowAction(signal => choice.choose(signal));
+-                    } }) })), overlay.kind === 'model' && (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(ModelPicker, { groups: modelPicker.groups, provider: modelPicker.provider, models: modelPicker.models, focusIndex: modelPicker.index, currentModel: `${channel.provider}/${channel.model}`, loading: modelsLoading, efforts: modelPicker.efforts, effortId: modelPicker.effortId, effortsLoading: modelPicker.effortsLoading, effortError: modelPicker.effortError, levelsFallback: modelPicker.levelsFallback, cursorZone: modelPicker.cursorZone, onProvider: modelPicker.focusProvider, onFocus: modelPicker.focusModel, onEffort: modelPicker.pickEffort, onMove: modelPicker.moveModel, onConfirm: modelPicker.confirm, onCancel: modelPicker.cancel }) })), overlay.kind === 'migrate' && (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(MigratePicker, { rows: migrateRows ?? [], focusIndex: overlay.index, checked: migrateChecked, loading: migrateRows === null, onPick: (index) => {
++                    } }) })), overlay.kind === 'model' && (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(ModelPicker, { groups: modelPicker.groups, provider: modelPicker.provider, models: modelPicker.models, query: modelPicker.query, filterActive: modelPicker.filterActive, focusIndex: modelPicker.index, currentModel: `${channel.provider}/${channel.model}`, loading: modelsLoading, efforts: modelPicker.efforts, effortId: modelPicker.effortId, effortsLoading: modelPicker.effortsLoading, effortError: modelPicker.effortError, levelsFallback: modelPicker.levelsFallback, cursorZone: modelPicker.cursorZone, onProvider: modelPicker.focusProvider, onFocus: modelPicker.focusModel, onEffort: modelPicker.pickEffort, onMove: modelPicker.moveModel, onConfirm: modelPicker.confirm, onCancel: modelPicker.cancel }) })), overlay.kind === 'migrate' && (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(MigratePicker, { rows: migrateRows ?? [], focusIndex: overlay.index, checked: migrateChecked, loading: migrateRows === null, onPick: (index) => {
+                         const row = (migrateRows ?? [])[index];
+                         if (!row)
+                             return;
+@@ -5517,7 +5565,44 @@
+         || subagentDetailId !== null || subagentDashboardOpen || sceneOpen
+         || agentView !== null
+         || launchpadShown || onboardingOpen;
+-    if (interruptPanel !== null && screenOpen) {
++    // Match the visibility gate of each picker. Unmounting the absolute overlay
++    // itself on close lets Ink repaint the transcript underneath it.
++    const dialogOverlayOpen = dialogOverlayVisible(overlay, {
++        workspaceTargetCount: workspaceTargets.length,
++        effortOptionCount: effortOptions.length,
++        presetOptionCount: presetOptions.length,
++        panelCount: panelPickerRows.length,
++    }) && !(overlay.kind === 'permission'
++        && (approvalSnapshot !== null || questionSnapshot !== null || dialogSnapshot !== null));
++    const covered = launchpadGate();
++    const page = channel.pluginScene ? 'plugin' : onboardingOpen ? 'onboarding'
++        : covered && supervisorOpen ? 'supervisor' : covered && treeOpen ? 'tree'
++        : covered && settingsOpen ? 'settings' : covered && agentView !== null ? 'sessions'
++        : covered && subagentDetailId !== null ? 'subagent' : covered && jobsPanelOpen ? 'jobs'
++        : covered && btwSceneOpen ? 'btw' : covered && subagentDashboardOpen ? 'agents'
++        : covered && sceneOpen ? 'trajectory' : launchpadShown ? 'launchpad' : 'chat';
++    const interrupted = interruptPanel !== null && screenOpen;
++    const pickerVisible = !interrupted && dialogOverlayOpen && (page === 'chat' || page === 'launchpad' && launchpadOverlayUp);
++    const picker = pickerVisible ? [overlay.kind] : [];
++    if (pickerVisible && overlay.kind === 'workspace-flow')
++        picker.push(overlay.flow.title, overlay.input?.choiceId);
++    if (pickerVisible && overlay.kind === 'rewind')
++        picker.push(overlay.confirm !== null);
++    const question = questionSnapshot === null ? null : ['question', questionSnapshot.key, questionMinimized];
++    const approval = approvalSnapshot === null ? null : ['approval', approvalSnapshot.key];
++    const chatDialog = approval ?? (dialogSnapshot !== null ? ['dialog', dialogSnapshot.key]
++        : overlay.kind === 'tips' ? ['tips'] : recap !== null && (!recap.auto || recap.expanded) ? ['recap']
++        : btwOverlayOpen && !sidePanel.enabledPanelIds.includes('btw') ? ['btw'] : question);
++    const chatLayer = [
++        sidePanel.split ? sidePanel.activePanelId : null, promptEditorOpen,
++        activePreview !== null && !activePreview.peek && imagePreviewOwned ? activePreview.image.id : null,
++        starModal !== null, couponVisible,
++    ];
++    useWindowLayer('page', page, channel.pluginScene?.id,
++        page === 'chat' ? channel.sessionId : page === 'subagent' ? subagentDetailId : null,
++        picker, interrupted ? approval ?? question : page === 'chat' ? chatDialog : null,
++        page === 'chat' && !interrupted ? chatLayer : null);
++    if (interrupted) {
+         const node = (_jsx(Box, { flexDirection: "column", width: "100%", paddingX: 1, children: interruptPanel }));
+         return fullscreen ? node : _jsx(AlternateScreen, { children: node });
+     }
+@@ -5799,6 +5884,8 @@
+             backendId: kernelCurrentId,
+             backendLabel: kernelCurrentOption?.shortLabel,
+         });
++        if (process.env.DEVNEYA_MANAGED_BUILD === '1')
++            launchpadActions.unshift({ id: 'project', command: 'project', labelKey: 'devneya-project-menu' });
+         const lastNotification = channel.notifications.at(-1);
+         // While the session's backend is still starting (the status line's
+         // `status-starting` segment), the Tips row says so — below any notice.
+@@ -5897,19 +5984,6 @@
+         const node = (_jsxs(_Fragment, { children: [launchpad, _jsx(TooltipLayer, { invalidationKey: overlay.kind })] }));
+         return fullscreen ? node : _jsx(AlternateScreen, { children: node });
+     }
+-    // 浮层整体挂载条件：与内部各面板的可见条件同值（数据门在
+-    // dialogOverlayVisible 里逐面板镜像）。关闭时把整个 absolute 浮层从树里
+-    // 移除——渲染器的"移除 absolute 节点"检测只看被移除子树自身的
+-    // style.position（dom.ts collectRemovedRects），若浮层常驻、只移除其
+-    // 普通子节点，blit 解毒不触发，被覆盖的转录行会在 blit-skip 后留空
+-    // （Esc 关 picker 一片空白的根因）。
+-    const dialogOverlayOpen = dialogOverlayVisible(overlay, {
+-        workspaceTargetCount: workspaceTargets.length,
+-        effortOptionCount: effortOptions.length,
+-        presetOptionCount: presetOptions.length,
+-        panelCount: panelPickerRows.length,
+-    }) && !(overlay.kind === 'permission'
+-        && (approvalSnapshot !== null || questionSnapshot !== null || dialogSnapshot !== null));
+     // The sticky header pins the turn owning the viewport top row once its
+     // prompt has scrolled out above it (timeline.pinnedId, reported by
+     // MessageList) — scrolled up to an old turn, it carries THAT turn's
 --- a/@deepseek-harness-tui/dsh-tui/lib/types/i18n.js
 +++ b/@deepseek-harness-tui/dsh-tui/lib/types/i18n.js
-@@ -615,9 +615,9 @@
+@@ -57,9 +57,12 @@
+ import { join } from 'node:path';
+ import { DATA_DIR } from './utils/paths.js';
+ import { PLATFORM_TEXT } from './backends/shared/platform-text.js';
++import russian from '../../../../../locales/ru.json' with { type: 'json' };
++import russianLabels from '../../../../../locales/ru-labels.json' with { type: 'json' };
+ const PREFS_DIR = DATA_DIR;
+ /** The languages shipped with the plugin, in display order. */
+-export const LANGS = ['zh', 'en'];
++export const LANGUAGE_NAMES = { zh: '中文', en: 'English', ru: 'Русский' };
++export const LANGS = Object.keys(LANGUAGE_NAMES);
+ const dict = {
+     // ── 平台文案：真源在 src/backends/shared/platform-text.ts ────────────
+     // 这 10 条是宿主界面与内置后端渲染的同一批字符串（状态行的速率窗口、
+@@ -615,9 +618,9 @@
      'status-cost-label': { zh: '≈', en: '≈' },
      'status-cost-note': { zh: '估算（官方单价，非账单）', en: 'estimate (official rates, not a bill)' },
      // 多模型/子代理费用拆解（状态栏 hover、/balance hover、/cost 共用）
@@ -844,7 +1095,7 @@
      'cost-unpriced': { zh: '未计价 {{tokens}} tok', en: 'unpriced {{tokens}} tok' },
      // 高峰/空闲时段名（用户玩梗命名：高峰=梁文峰，低谷=梁文谷）
      'cost-peak-name': { zh: '梁文峰', en: 'peak' },
-@@ -627,19 +627,19 @@
+@@ -627,19 +630,19 @@
      'cost-now-idle': { zh: '谷', en: 'idle' },
      // /balance：DeepSeek 官方余额查询（BalanceReportRow 组件）
      'balance-summary-loading': { zh: 'DeepSeek 余额 · 查询中…', en: 'DeepSeek balance · querying…' },
@@ -868,7 +1119,18 @@
      'balance-refresh': { zh: '点击刷新', en: 'click to refresh' },
      'balance-retry': { zh: '点击重试', en: 'click to retry' },
      'balance-close': { zh: '关闭', en: 'dismiss' },
-@@ -1651,6 +1651,13 @@
+@@ -1224,6 +1227,10 @@
+     'file-actions-reveal': { zh: '打开所在文件夹', en: 'Reveal in folder' },
+     'file-actions-copy': { zh: '复制绝对路径', en: 'Copy absolute path' },
+     // ── components/ModelPicker.tsx / ThemePicker.tsx / ActivityPicker.tsx / EffortSlider.tsx ──
++    'model-group-all': { zh: '全部模型', en: 'All models' },
++    'model-search-hint': { zh: '输入模型或提供方名称搜索', en: 'Type to search models or providers' },
++    'model-search-query': { zh: '搜索：{{query}}', en: 'Search: {{query}}' },
++    'model-search-empty': { zh: '没有匹配的模型', en: 'No matching models' },
+     'picker-title-model': { zh: '模型', en: 'Model' },
+     'picker-group-recent': { zh: '最近使用', en: 'Recently used' },
+     'hint-model-provider': { zh: '**Tab** / **Shift+Tab** 提供商', en: '**Tab** / **Shift+Tab** providers' },
+@@ -1651,6 +1658,15 @@
      'plan-review-hint': { zh: '↑/↓ 选择 · 1/2 快选 · 打字输入反馈 · {{paste}} 粘贴 · Enter 提交 · Esc 打断评审', en: '↑/↓ select · 1/2 quick-pick · type feedback · {{paste}} paste · Enter submit · Esc dismiss' },
      // ── providerWizard.ts ────────────────────────────────────────────────
      'provider-unavailable': { zh: '/provider 需要经 dsh profile 启动（settings / credentials / llm-pi-ai 服务未挂载）', en: '/provider requires starting through a dsh profile (settings / credentials / llm-pi-ai services not mounted)' },
@@ -877,12 +1139,14 @@
 +    'devneya-setup-skip': { zh: '暂时跳过', en: 'Skip for now' },
 +    'devneya-setup-key': { zh: '输入 DeepSeek API key', en: 'Enter your DeepSeek API key' },
 +    'devneya-setup-key-help': { zh: '在 platform.deepseek.com 获取密钥', en: 'Get a key at platform.deepseek.com. It is saved on this device.' },
++    'devneya-setup-refresh': { zh: '刷新 DeepSeek 模型', en: 'Refresh DeepSeek models' },
++    'devneya-setup-refreshed': { zh: 'DeepSeek 模型已刷新。用 /model 切换。', en: 'DeepSeek models refreshed. Use /model to switch.' },
 +    'devneya-setup-checking': { zh: '正在验证 DeepSeek 连接…', en: 'Checking the DeepSeek connection…' },
 +    'devneya-setup-check-failed': { zh: '无法连接 DeepSeek。请检查密钥和网络。', en: 'Could not connect to DeepSeek. Check your API key and connection, then try again.' },
      'provider-q-mode': { zh: '要添加哪种模型提供方？', en: 'Which kind of model provider do you want to add?' },
      'provider-opt-catalog': { zh: '内置 provider', en: 'Built-in provider' },
      'provider-opt-catalog-desc': { zh: 'openai、anthropic、deepseek 等内置目录，自动继承端点与协议', en: 'Built-in catalog such as openai, anthropic, deepseek — endpoint and protocol inherited' },
-@@ -1663,7 +1670,7 @@
+@@ -1663,7 +1679,7 @@
      'provider-q-route-id-detail': { zh: '小写字母开头，可含数字与连字符，如 my-gateway', en: 'Lowercase letter first, digits and dashes allowed, e.g. my-gateway' },
      'provider-route-id-invalid': { zh: '路由名不合法：须以小写字母开头，仅含小写字母 / 数字 / 连字符', en: 'Invalid route name: must start with a lowercase letter, only lowercase letters / digits / dashes' },
      'provider-q-apikey': { zh: '输入 API key', en: 'Enter the API key' },
@@ -891,6 +1155,102 @@
      'provider-q-baseurl-choice': { zh: '是否覆盖默认 API 端点（baseURL）？', en: 'Override the default API endpoint (baseURL)?' },
      'provider-opt-baseurl-skip': { zh: '跳过，使用默认端点', en: 'Skip — use the default endpoint' },
      'provider-opt-baseurl-input': { zh: '现在输入 baseURL', en: 'Enter a baseURL now' },
+@@ -2028,13 +2044,15 @@
+     'cmd-desc-feedback': { zh: '提交使用反馈' },
+     // ── /lang command ───────────────────────────────────────────────────
+     'lang-current': { zh: '当前语言  {{lang}}', en: 'Current language  {{lang}}' },
+-    'lang-switch-hint': { zh: '切换      /lang en | /lang zh', en: 'Switch      /lang en | /lang zh' },
++    'lang-switch-hint': { zh: '切换      /lang en | /lang ru | /lang zh', en: 'Switch      /lang en | /lang ru | /lang zh' },
+     'lang-persist-hint': { zh: '持久化    ~/.dsh-tui/lang.json（重启后仍生效；DSH_TUI_LANG 优先）', en: 'Persisted    ~/.dsh-tui/lang.json (survives restart; DSH_TUI_LANG wins)' },
+     'lang-switched': { zh: '语言已切换：{{lang}}（已保存）', en: 'Language switched: {{lang}} (saved)' },
+-    'lang-unknown': { zh: '未知语言「{{lang}}」· /lang 查看全部（en / zh）', en: 'Unknown language "{{lang}}" · /lang to view all (en / zh)' },
++    'lang-unknown': { zh: '未知语言「{{lang}}」· /lang 查看全部（en / ru / zh）', en: 'Unknown language "{{lang}}" · /lang to view all (en / ru / zh)' },
+     'lang-switch-failed': { zh: '语言「{{lang}}」切换失败（无法写入 ~/.dsh-tui/lang.json）', en: 'Language "{{lang}}" switch failed (cannot write ~/.dsh-tui/lang.json)' },
+     'lang-picker-title': { zh: '界面语言', en: 'UI language' },
+-    'lang-zh-desc': { zh: '简体中文（默认）', en: 'Simplified Chinese (default)' },
++    'lang-zh-desc': { zh: '简体中文', en: 'Simplified Chinese' },
++    'lang-ru-desc': { zh: '俄语', en: 'Russian' },
++    'sugg-lang-ru-desc': { zh: '切换界面语言到俄语', en: 'Switch the UI language to Russian' },
+     'lang-en-desc': { zh: 'English（英文）', en: 'English' },
+     // ── screens/StatusLine.tsx ───────────────────────────────────────────
+     'status-cache-label': { zh: '缓存 ', en: 'cache ' },
+@@ -2109,6 +2127,7 @@
+     // 内核入口；{{name}} 是品牌名（DSH / Claude），不翻译。
+     'launchpad-action-backend': { zh: '内核', en: 'Kernel' },
+     'launchpad-action-backend-named': { zh: '内核 · {{name}}', en: 'Kernel · {{name}}' },
++    'devneya-project-menu': { zh: '项目概览', en: 'Project overview' },
+     'launchpad-action-help': { zh: '帮助', en: 'Help' },
+     // 条件位（优先级 jobs > update > star > help，见 launchpadActions.ts）。
+     'launchpad-action-jobs': { zh: '后台任务', en: 'Background jobs' },
+@@ -2400,7 +2419,12 @@
+ // Resolved at import time (env var → persisted /lang → OS locale → zh) so
+ // direct consumers of t() — repro/verify scripts that never reach
+ // plugin.apply — still get the pinned language instead of a hardcoded zh.
++for (const [key, ru] of Object.entries(russian))
++    dict[key] = { ...dict[key], ru };
+ let activeLang = resolveStartupLang();
++export function uiLabel(text) {
++    return activeLang === 'ru' && Object.hasOwn(russianLabels, text) ? russianLabels[text] : text;
++}
+ const listeners = new Set();
+ /** Subscribe to language switches (mirrors themePrefs subscription style). */
+ export function subscribeLang(listener) {
+@@ -2419,7 +2443,7 @@
+ }
+ /** Is a string a valid shipped language code? */
+ export function isLang(value) {
+-    return value === 'zh' || value === 'en';
++    return LANGS.includes(value);
+ }
+ /**
+  * Translate a dictionary key into the active language, substituting
+@@ -2430,21 +2454,24 @@
+  */
+ export function t(key, params = {}) {
+     const entry = dict[key];
+-    return substitute(pickText(entry?.[activeLang], params) ?? key, params);
++    return substitute(pickText(entry, params) ?? key, params);
+ }
+ // Cached per shipped language; CLDR-backed and built into Node, so zh always
+ // selects `other` and en selects `one` exactly at count 1.
+ const pluralRules = {
+     zh: new Intl.PluralRules('zh'),
+     en: new Intl.PluralRules('en'),
++    ru: new Intl.PluralRules('ru'),
+ };
+ /** Resolve plural forms to one template using the `count` param. */
+-function pickText(text, params) {
++function pickText(entry, params) {
++    const lang = activeLang === 'ru' && entry?.ru === undefined ? 'en' : activeLang;
++    const text = entry?.[lang];
+     if (text === undefined || typeof text === 'string')
+         return text;
+     const count = Number(params.count);
+-    const category = pluralRules[activeLang].select(Number.isFinite(count) ? count : 0);
+-    return category === 'one' ? text.one : text.other;
++    const category = pluralRules[lang].select(Number.isFinite(count) ? count : 0);
++    return text[category] ?? text.other;
+ }
+ /** Substitute `{{name}}` placeholders, leaving unknown names visible. */
+ function substitute(template, params) {
+@@ -2462,7 +2489,7 @@
+  */
+ export function tOr(key, fallback, params = {}) {
+     const entry = dict[key];
+-    return substitute(pickText(entry?.[activeLang], params) ?? fallback, params);
++    return substitute(pickText(entry, params) ?? fallback, params);
+ }
+ /** Read-only view of the dictionary for audits (scripts/verify-i18n.ts). */
+ export const i18nDict = dict;
+@@ -2528,7 +2555,7 @@
+     const locale = raw.split('.')[0]?.toLowerCase() ?? '';
+     if (locale === '')
+         return 'zh';
+-    return locale.startsWith('zh') ? 'zh' : 'en';
++    return locale.startsWith('ru') ? 'ru' : locale.startsWith('zh') ? 'zh' : 'en';
+ }
+ /**
+  * Resolve the startup language: `DSH_TUI_LANG` when it holds a valid value
 --- a/@deepseek-harness-tui/dsh-tui/lib/types/components/BalanceReportRow.js
 +++ b/@deepseek-harness-tui/dsh-tui/lib/types/components/BalanceReportRow.js
 @@ -3,7 +3,7 @@
@@ -1113,6 +1473,15 @@
      { name: 'star', description: 'Star this project on GitHub (one-key via the gh CLI)' },
      { name: 'doctor', description: 'Run environment checks' },
      { name: 'migrate', description: 'Import conversations from other coding agents (claude-code / codex / omp / zcode / grok-build)' },
+@@ -69,7 +69,7 @@
+     { name: 'preset', description: 'Switch the agent preset (including Liangshen mode)' },
+     { name: 'theme', description: 'Switch the color theme (auto, built-in or custom)' },
+     { name: 'color', description: 'Set the current session accent color' },
+-    { name: 'lang', description: 'Switch the UI language (en / zh)' },
++    { name: 'lang', description: 'Switch the UI language (en / ru / zh)' },
+     { name: 'model', description: 'Show the active model' },
+     { name: 'effort', description: 'Adjust the reasoning effort (slider)' },
+     { name: 'thinking', description: 'Toggle extended thinking display' },
 --- a/@deepseek-harness-tui/dsh-tui/lib/types/deepseekPricing.js
 +++ b/@deepseek-harness-tui/dsh-tui/lib/types/deepseekPricing.js
 @@ -13,6 +13,84 @@
@@ -1200,3 +1569,513 @@
  /**
   * 在售模型价目表，按 API model id 前缀匹配（最长前缀优先）。
   * 新模型上线而本表未收录时，估算返回 undefined，界面不显示金额（只显示
+--- a/@deepseek-harness-tui/dsh-tui/lib/types/modelGroups.js
++++ b/@deepseek-harness-tui/dsh-tui/lib/types/modelGroups.js
+@@ -12,6 +12,18 @@
+  * never collide with a real route.
+  */
+ export const RECENTS_GROUP_PROVIDER = '__recents__';
++export const ALL_MODELS_PROVIDER = '__all_models__';
++
++export function filterModelCatalog(models, providers, query) {
++    const terms = query.trim().toLowerCase().split(/\s+/u).filter(Boolean);
++    if (terms.length === 0)
++        return models;
++    const providerNames = new Map(providers.map(provider => [provider.id, provider.name]));
++    return models.filter(model => {
++        const text = [model.provider, providerNames.get(model.provider), model.id, model.name].join(' ').toLowerCase();
++        return terms.every(term => text.includes(term));
++    });
++}
+ /** Placeholder for pure group data; the UI labels recents by provider key. */
+ export const RECENTS_LABEL_PLACEHOLDER = '__recent__';
+ /**
+--- a/@deepseek-harness-tui/dsh-tui/lib/types/screens/chat/useModelPicker.js
++++ b/@deepseek-harness-tui/dsh-tui/lib/types/screens/chat/useModelPicker.js
+@@ -1,11 +1,25 @@
+ import React from 'react';
+-import { deriveModelGroups, modelPickerLanding, recentCatalogModels, RECENTS_GROUP_PROVIDER } from '../../modelGroups.js';
++import { ALL_MODELS_PROVIDER, deriveModelGroups, filterModelCatalog, modelPickerLanding, recentCatalogModels, RECENTS_GROUP_PROVIDER } from '../../modelGroups.js';
+ import { wrapIndex } from '../chatOverlay.js';
+ const modelKey = (model) => `${model.provider}/${model.id}`;
+ /** Provider/model navigation and per-model effort drafts for the single-page picker. */
+-export function useModelPicker({ channel, models, providers, recents, open, onPick, onCancel }) {
++export function useModelPicker({ channel, models, providers, recents, open, onPick, onCancel, quickSearch = false }) {
+     const providerTabs = recents !== undefined;
+-    const groups = React.useMemo(() => providerTabs ? deriveModelGroups(models, providers, recents) : [], [models, providers, recents, providerTabs]);
++    const recent = React.useMemo(() => recents === undefined ? [] : recentCatalogModels(recents, models), [recents, models]);
++    const orderedModels = React.useMemo(() => {
++        if (!quickSearch || recent.length === 0)
++            return models;
++        const recentKeys = new Set(recent.map(modelKey));
++        return [...recent, ...models.filter(model => !recentKeys.has(modelKey(model)))];
++    }, [quickSearch, recent, models]);
++    const groups = React.useMemo(() => {
++        if (!providerTabs)
++            return [];
++        const catalogGroups = deriveModelGroups(models, providers, recents);
++        return quickSearch ? [{ provider: ALL_MODELS_PROVIDER, count: models.length }, ...catalogGroups] : catalogGroups;
++    }, [models, providers, recents, providerTabs, quickSearch]);
++    const [query, setQuery] = React.useState('');
++    const queryRef = React.useRef('');
+     const [cursor, setCursor] = React.useState({ provider: providerTabs ? RECENTS_GROUP_PROVIDER : channel.provider, index: providerTabs ? 0 : -1 });
+     const cursorRef = React.useRef(cursor);
+     const activeRef = React.useRef(open);
+@@ -14,11 +28,17 @@
+     const draftsRef = React.useRef(drafts);
+     const [catalogs, setCatalogs] = React.useState(new Map());
+     const [cursorZone, setCursorZone] = React.useState('model');
+-    const modelsFor = (provider) => recents === undefined ? models : provider === RECENTS_GROUP_PROVIDER
+-        ? recentCatalogModels(recents, models)
+-        : models.filter(model => model.provider === provider);
++    const modelsFor = (provider) => {
++        if (quickSearch && queryRef.current !== '')
++            return filterModelCatalog(orderedModels, providers, queryRef.current);
++        if (!providerTabs || provider === ALL_MODELS_PROVIDER)
++            return orderedModels;
++        return provider === RECENTS_GROUP_PROVIDER ? recent : models.filter(model => model.provider === provider);
++    };
+     const normalize = (value) => {
+-        const provider = !providerTabs ? channel.provider : groups.some(group => group.provider === value.provider) ? value.provider : RECENTS_GROUP_PROVIDER;
++        const provider = !providerTabs ? channel.provider
++            : groups.some(group => group.provider === value.provider) ? value.provider
++                : quickSearch ? ALL_MODELS_PROVIDER : RECENTS_GROUP_PROVIDER;
+         const list = modelsFor(provider);
+         // A flat catalog's initial focus follows the live model when its async
+         // list arrives. Explicit navigation replaces the -1 sentinel.
+@@ -29,7 +49,7 @@
+     };
+     const selected = normalize(cursor);
+     const provider = selected.provider;
+-    const listed = React.useMemo(() => modelsFor(provider), [provider, models, recents]);
++    const listed = modelsFor(provider);
+     const focused = listed[selected.index];
+     const focusedKey = focused === undefined ? undefined : modelKey(focused);
+     const catalog = focusedKey === undefined ? undefined : catalogs.get(focusedKey);
+@@ -47,9 +67,11 @@
+     };
+     const reset = () => {
+         const landing = modelPickerLanding(models, channel.provider, channel.model, recents);
++        queryRef.current = '';
++        setQuery('');
+         activeRef.current = true;
+         tabFocus.current.clear();
+-        const initial = providerTabs ? { provider: landing.group ?? RECENTS_GROUP_PROVIDER, index: landing.index }
++        const initial = providerTabs ? { provider: quickSearch ? ALL_MODELS_PROVIDER : landing.group ?? RECENTS_GROUP_PROVIDER, index: landing.index }
+             : { provider: channel.provider, index: -1 };
+         cursorRef.current = initial;
+         setCursor(initial);
+@@ -89,6 +111,8 @@
+     const focusProvider = (provider) => {
+         if (!groups.some(group => group.provider === provider))
+             return;
++        queryRef.current = '';
++        setQuery('');
+         const current = normalize(cursorRef.current);
+         tabFocus.current.set(current.provider, current.index);
+         const list = modelsFor(provider);
+@@ -139,7 +163,15 @@
+         activeRef.current = false;
+         onCancel();
+     };
+-    const handleKey = (input, key, plainReturn) => {
++    const updateQuery = value => {
++        if (value === queryRef.current)
++            return;
++        queryRef.current = value;
++        setQuery(value);
++        focus({ provider: ALL_MODELS_PROVIDER, index: 0 });
++        setCursorZone('model');
++    };
++    const handleKey = (input, key, plainReturn, pasted = false) => {
+         if (!activeRef.current)
+             return;
+         if (key.tab) {
+@@ -167,8 +199,18 @@
+         else if (key.escape || (key.ctrl && input === 'c')) {
+             cancel();
+         }
++        else if (quickSearch && (key.backspace || key.delete)) {
++            updateQuery(Array.from(queryRef.current).slice(0, -1).join(''));
++        }
++        else if (quickSearch && (pasted || (!key.ctrl && !key.meta && !key.super))) {
++            const text = input.replace(/[\u0000-\u001f\u007f-\u009f]/gu, '');
++            if (text !== '')
++                updateQuery((queryRef.current + text).slice(0, 160));
++        }
+     };
+     return {
++        query: quickSearch ? query : undefined,
++        filterActive: quickSearch && query.trim() !== '',
+         groups, provider: selected.provider, models: listed, index: selected.index,
+         efforts: catalog === undefined || catalog === 'error' ? [] : catalog.efforts,
+         effortId: focused === undefined ? undefined : effortFor(focused, catalog),
+--- a/@deepseek-harness-tui/dsh-tui/lib/types/components/ModelPicker.js
++++ b/@deepseek-harness-tui/dsh-tui/lib/types/components/ModelPicker.js
+@@ -2,7 +2,7 @@
+ import React from 'react';
+ import { t } from '../i18n.js';
+ import { Box, Text, useTerminalSize } from '../ui.js';
+-import { RECENTS_GROUP_PROVIDER } from '../modelGroups.js';
++import { ALL_MODELS_PROVIDER, RECENTS_GROUP_PROVIDER } from '../modelGroups.js';
+ import { useDeclaredCursor, useNativeCursor } from '../ink/hooks/use-declared-cursor.js';
+ import { stringWidth } from '../ink/stringWidth.js';
+ import { truncateToWidth } from '../ink/truncateToWidth.js';
+@@ -20,7 +20,7 @@
+  * caret from one region to the next. Static rendering keeps the painted
+  * highlights (inverse tabs, ❯ pointer) as the fallback.
+  */
+-export function ModelPicker({ groups, provider, models, focusIndex, currentModel, loading, efforts, effortId, effortsLoading, effortError, levelsFallback, cursorZone = 'model', onProvider, onFocus, onEffort, onMove, onConfirm, onCancel, }) {
++export function ModelPicker({ groups, provider, models, focusIndex, currentModel, loading, query, filterActive, efforts, effortId, effortsLoading, effortError, levelsFallback, cursorZone = 'model', onProvider, onFocus, onEffort, onMove, onConfirm, onCancel, }) {
+     const { columns } = useTerminalSize();
+     const width = Math.max(1, columns - 4); // Pane's horizontal padding.
+     const availableRows = useOverlayListRows(0);
+@@ -44,7 +44,7 @@
+             usedWidth += 3 + cellWidth;
+         }
+     }
+-    const frameRows = showProviders ? 7 : 6;
++    const frameRows = (showProviders ? 7 : 6) + (query !== undefined ? 1 : 0);
+     const gaps = showProviders ? 3 : 2;
+     const compact = availableRows < frameRows + shortcutRows.length + gaps + 3;
+     const showHeaderHints = availableRows >= frameRows + shortcutRows.length + 2;
+@@ -80,13 +80,13 @@
+                             event.stopImmediatePropagation();
+                             shortcut.onPick();
+                         } : undefined, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: _jsx(HintLine, { text: shortcut.text }) }) })] }, shortcut.text))) }, rowIndex))) }));
+-    return (_jsx(Box, { flexDirection: "column", children: _jsxs(Pane, { color: "permission", children: [_jsx(Text, { color: "remember", bold: true, wrap: "truncate", children: t('picker-title-model') }), showHeaderHints ? shortcutBar : null, showProviders ? _jsx(Box, { marginTop: compact ? 0 : 1, marginBottom: compact ? 0 : 1, children: _jsx(PickerTabs, { labels: groups.map(group => group.provider === RECENTS_GROUP_PROVIDER ? t('picker-group-recent') : group.label), focusIndex: providerFocus, width: width, cursor: caretZone === 'provider', onPick: index => onProvider(groups[index].provider) }) }) : null, _jsx(Box, { flexDirection: "column", marginTop: !showProviders && !compact ? 1 : 0, onWheel: event => {
++    return (_jsx(Box, { flexDirection: "column", children: _jsxs(Pane, { color: "permission", children: [_jsx(Text, { color: "remember", bold: true, wrap: "truncate", children: t('picker-title-model') }), query !== undefined ? _jsx(Text, { wrap: "truncate", dimColor: query === '', children: query === '' ? t('model-search-hint') : t('model-search-query', { query }) }) : null, showHeaderHints ? shortcutBar : null, showProviders ? _jsx(Box, { marginTop: compact ? 0 : 1, marginBottom: compact ? 0 : 1, children: _jsx(PickerTabs, { labels: groups.map(group => group.provider === ALL_MODELS_PROVIDER ? t('model-group-all') : group.provider === RECENTS_GROUP_PROVIDER ? t('picker-group-recent') : group.label), focusIndex: providerFocus, width: width, cursor: caretZone === 'provider', onPick: index => onProvider(groups[index].provider) }) }) : null, _jsx(Box, { flexDirection: "column", marginTop: !showProviders && !compact ? 1 : 0, onWheel: event => {
+                         event.stopImmediatePropagation();
+                         if (event.deltaY !== 0)
+                             onMove(event.deltaY < 0 ? -1 : 1);
+-                    }, children: models.length === 0 ? (_jsx(Text, { dimColor: true, wrap: "truncate", children: t(loading ? 'model-loading' : provider === RECENTS_GROUP_PROVIDER ? 'picker-recents-empty' : 'picker-models-empty') })) : models.slice(start, end).map((model, index) => {
++                    }, children: models.length === 0 ? (_jsx(Text, { dimColor: true, wrap: "truncate", children: t(loading ? 'model-loading' : filterActive ? 'model-search-empty' : provider === RECENTS_GROUP_PROVIDER ? 'picker-recents-empty' : 'picker-models-empty') })) : models.slice(start, end).map((model, index) => {
+                         const absoluteIndex = start + index;
+-                        return (_jsx(ListItem, { isFocused: absoluteIndex === focusIndex, isSelected: `${model.provider}/${model.id}` === currentModel, description: showModelDescriptions ? model.description : undefined, showScrollUp: absoluteIndex === start && start > 0, showScrollDown: absoluteIndex === end - 1 && end < models.length, declareCursor: caretZone === 'model', nativeCursor: true, onClick: event => { event.stopImmediatePropagation(); onFocus(absoluteIndex); }, children: provider === RECENTS_GROUP_PROVIDER ? `${model.provider} / ${model.name}` : model.name }, `${model.provider}/${model.id}`));
++                        return (_jsx(ListItem, { isFocused: absoluteIndex === focusIndex, isSelected: `${model.provider}/${model.id}` === currentModel, description: showModelDescriptions ? model.description : undefined, showScrollUp: absoluteIndex === start && start > 0, showScrollDown: absoluteIndex === end - 1 && end < models.length, declareCursor: caretZone === 'model', nativeCursor: true, onClick: event => { event.stopImmediatePropagation(); onFocus(absoluteIndex); if (query !== undefined) onConfirm(); }, children: provider === ALL_MODELS_PROVIDER || provider === RECENTS_GROUP_PROVIDER ? `${model.provider} / ${model.name}` : model.name }, `${model.provider}/${model.id}`));
+                     }) }), showEfforts ? _jsxs(Box, { marginTop: compact ? 0 : 1, flexDirection: showHeaderHints ? 'column' : 'row', children: [_jsxs(Box, { height: 1, flexShrink: 0, overflow: "hidden", children: [_jsxs(Text, { color: "remember", bold: true, children: [t('picker-title-effort'), showHeaderHints ? '' : '  '] }), showHeaderHints && !effortsLoading && !effortError && efforts.length > 1 ? (_jsxs(Text, { dimColor: true, children: ['  ', _jsx(HintLine, { text: t('hint-model-effort') })] })) : null] }), _jsx(Box, { height: 1, flexShrink: 0, overflow: "hidden", children: effortsLoading || effortError || efforts.length === 0 ? (_jsx(Text, { dimColor: true, wrap: "truncate", children: models.length === 0 ? '—' : t(effortsLoading ? 'picker-effort-loading' : effortError ? 'picker-effort-error' : 'picker-effort-unavailable') })) : (_jsxs(_Fragment, { children: [effortId === undefined ? _jsxs(Text, { color: "text", children: [t('picker-effort-default'), '  '] }) : null, _jsx(PickerTabs, { labels: efforts.map(effort => effort.name), focusIndex: effortFocus, width: Math.max(1, width - (showHeaderHints ? 0 : stringWidth(t('picker-title-effort')) + 2)
+                                             - (effortId === undefined ? stringWidth(t('picker-effort-default')) + 2 : 0)), muted: false, cursor: caretZone === 'effort', onPick: onEffort, onConfirm: onConfirm })] })) })] }) : null, showDescription ? _jsx(Text, { dimColor: true, wrap: "truncate", children: description.replace(/[\r\n]+/g, ' ') }) : null, !showHeaderHints ? shortcutBar : null] }) }));
+ }
+--- a/@deepseek-harness-tui/dsh-tui/lib/types/utils/keymap.js
++++ b/@deepseek-harness-tui/dsh-tui/lib/types/utils/keymap.js
+@@ -178,6 +178,7 @@
+     // FIXED_RESERVED_COMBOS）：ctrl 系 v/r/g/o/t/a/p/e/l/q/k/b/c/d/u/w/j/left/right/return
+     // 全占，alt 系只有 v/s/z/return/up 在册——alt+r 空闲，且不与输入框抢字母键。
+     { id: 'continue', defaults: ['alt+r'] },
++    ...(process.env.DEVNEYA_MANAGED_BUILD === '1' ? [{ id: 'modelPicker', defaults: ['alt+m'] }] : []),
+     { id: 'showAll', defaults: ['ctrl+e'] },
+     { id: 'redraw', defaults: ['ctrl+l'] },
+     { id: 'todoFold', defaults: ['ctrl+q'] },
+--- a/@deepseek-harness-tui/dsh-tui/lib/types/settings/definitions.js
++++ b/@deepseek-harness-tui/dsh-tui/lib/types/settings/definitions.js
+@@ -138,6 +138,7 @@
+         options: [
+             { value: 'zh', label: '中文', descriptions: { zh: '中文' } },
+             { value: 'en', label: 'English', descriptions: { zh: '英文' } },
++            { value: 'ru', label: 'Русский' },
+         ],
+     },
+     'launchpad': {
+@@ -611,6 +612,12 @@
+         hintEn: d => `Toggle the startup loaded-context panel. Default: ${d}.`,
+         hintZh: d => `切换启动时的已加载上下文面板。默认 ${d}。`,
+     },
++    modelPicker: {
++        label: 'Model picker shortcut',
++        zh: '模型切换快捷键',
++        hintEn: d => 'Open the model picker. Default: ' + d + '.',
++        hintZh: d => '打开模型选择器。默认 ' + d + '。',
++    },
+     continue: {
+         label: 'Continue last session shortcut',
+         zh: '继续上次会话快捷键',
+--- a/@deepseek-harness-tui/dsh-tui/lib/types/ink/ink.js
++++ b/@deepseek-harness-tui/dsh-tui/lib/types/ink/ink.js
+@@ -19,6 +19,7 @@
+ import { callWithUpdateOverflowGuard, installNestedUpdateOverflowProcessGuard } from './update-overflow-guard.js';
+ import { KeyboardEvent } from './events/keyboard-event.js';
+ import { FocusManager } from './focus.js';
++import { WindowTransition } from '../../../../../../window-transition.mjs';
+ import { emptyFrame } from './frame.js';
+ import { dispatchClick, dispatchContextMenu, dispatchDragEvent as bubbleDragEvent, dispatchHover, dispatchWheel, findDragTarget, clearHovered, invalidateNoInterestRect } from './hit-test.js';
+ import { logMouseDebug } from '../utils/debug.js';
+@@ -78,6 +79,7 @@
+     });
+ }
+ export default class Ink {
++    windowMotion = new WindowTransition();
+     options;
+     log;
+     terminal;
+@@ -934,7 +936,9 @@
+         // can't do this — cursor.y tracks scrollback rows CSI H can't reach.
+         // The CSI H write is deferred until after the diff is computed so we
+         // can skip it for empty diffs (no writes → physical cursor unused).
+-        let prevFrame = this.frontFrame;
++        const folded = this.windowMotion.present(this, frame);
++        const visibleFrame = folded?.next ?? frame;
++        let prevFrame = folded?.previous ?? this.frontFrame;
+         const sixelFrame = sixelActive
+             ? this.sixelGraphicsManager.reconcile(frame.screen, prevFrame.screen, frame.images)
+             : { erase: '', baseline: prevFrame.screen };
+@@ -947,7 +951,7 @@
+             };
+         }
+         const tDiff = performance.now();
+-        const diff = this.log.render(prevFrame, frame, this.altScreenActive, 
++        const diff = this.log.render(prevFrame, visibleFrame, this.altScreenActive, 
+         // DECSTBM needs BSU/ESU atomicity — without it the outer terminal
+         // renders the scrolled-but-not-yet-repainted intermediate state.
+         // tmux is the main case (re-emits DECSTBM with its own timing and
+@@ -962,7 +966,7 @@
+         // Periodically reset char/hyperlink pools to prevent unbounded growth
+         // during long sessions. 5 minutes is infrequent enough that the O(cells)
+         // migration cost is negligible. Reuses renderStart to avoid extra clock call.
+-        if (renderStart - this.lastPoolResetTime > 5 * 60 * 1000) {
++        if (!this.windowMotion.animation && renderStart - this.lastPoolResetTime > 5 * 60 * 1000) {
+             this.resetPools();
+             this.lastPoolResetTime = renderStart;
+         }
+@@ -1157,7 +1161,7 @@
+             }
+         }
+         if (this.options.stdout.isTTY) {
+-            const visible = accessibility || target !== null && (selectionTarget !== null || decl?.visible === true && (!idleCaret || !this.cursorIdleHidden));
++            const visible = accessibility || !this.windowMotion.animation && target !== null && (selectionTarget !== null || decl?.visible === true && (!idleCaret || !this.cursorIdleHidden));
+             // Hide before repainting or handing focus to a non-editable anchor.
+             // Pure caret moves stay visible so terminal cursor animations can run
+             // continuously, including on terminals without synchronized output.
+@@ -1241,6 +1245,7 @@
+         // @ts-ignore -- runtime/type-definition mismatch: flushSyncFromReconciler exists in react-reconciler 0.31 but not in @types/react-reconciler
+         reconciler.flushSyncFromReconciler();
+         this.renderNow();
++        this.windowMotion.finish(this);
+         this.isPaused = true;
+         this.resetCursorIdle();
+         this.notifyTerminalImagesChange();
+@@ -1315,7 +1320,7 @@
+         // viewport when erase-buffer commands execute inside BSU/ESU.
+         this.options.stdout.write(HIDE_CURSOR + SGR_RESET + ERASE_SCROLLBACK + ERASE_SCREEN + CURSOR_HOME);
+         if (this.altScreenActive) {
+-            this.resetFramesForAltScreen();
++            this.resetFramesForAltScreen(true);
+         }
+         else {
+             this.repaint();
+@@ -1346,6 +1351,7 @@
+     setAltScreenActive(active, mouseTracking = false) {
+         if (this.altScreenActive === active)
+             return;
++        this.windowMotion.reset();
+         const resetOldPointerContext = () => {
+             // Fire leave handlers before dropping the set — a bare clear strands
+             // old rows with hovered=true. resetPointerState also emits dragend for
+@@ -1499,6 +1505,7 @@
+     detachForShutdown() {
+         if (this.isUnmounted)
+             return this.shutdownCleanup;
++        this.windowMotion.reset();
+         this.isDetachedForShutdown = true;
+         this.isUnmounted = true;
+         this.resetCursorIdle();
+@@ -2026,7 +2033,11 @@
+      * preventing a spurious resize trigger on the first frame. cursor.y = 0
+      * matches the physical cursor after ENTER_ALT_SCREEN + CSI H (home).
+      */
+-    resetFramesForAltScreen() {
++    resetFramesForAltScreen(keepWindowFold = false) {
++        if (keepWindowFold && this.windowMotion.animation)
++            this.windowMotion.animation.display = undefined;
++        else
++            this.windowMotion.reset();
+         this.needsSurfaceRepaint = false;
+         const rows = this.terminalRows;
+         const cols = this.terminalColumns;
+@@ -2329,6 +2340,7 @@
+         this.probeAltScreenHealth({ skipMouseReassert: true });
+     };
+     dispatchClick(col, row, button = 0, deferProbe = false) {
++        if (this.windowMotion.finish(this)) return true;
+         // Safe-boundary probe: clicks are dispatched from the RELEASE tail,
+         // after App cleared the gesture latch — no button is held here. A
+         // received mouse report proves tracking is alive but says nothing about
+@@ -2440,6 +2452,7 @@
+         bubbleDragEvent(target, event);
+     }
+     dispatchKeyboardEvent(parsedKey) {
++        this.windowMotion.finish(this);
+         this.probeAltScreenHealth();
+         const target = this.focusManager.activeElement ?? this.rootNode;
+         const event = new KeyboardEvent(parsedKey);
+@@ -2665,6 +2678,7 @@
+         reconciler.flushSyncWork();
+     }
+     unmount(error) {
++        this.windowMotion.finish(this);
+         if (this.isUnmounted) {
+             return;
+         }
+--- a/@deepseek-harness-tui/dsh-tui/lib/types/screens/Launchpad.js
++++ b/@deepseek-harness-tui/dsh-tui/lib/types/screens/Launchpad.js
+@@ -47,7 +47,7 @@
+     return (_jsx(Box, { flexShrink: 0, height: 1, onMouseEnter: () => { setHovered(true); onHover(); }, onMouseLeave: () => { setHovered(false); onHoverLeave(); }, onClick: (event) => {
+             event.stopImmediatePropagation();
+             onActivate();
+-        }, children: _jsx(Text, { color: active ? 'suggestion' : undefined, bold: active, dimColor: !active, children: ` ${label} ` }) }));
++        }, children: _jsxs(Text, { bold: active, children: [_jsx(Text, { color: active ? 'accent' : 'subtle', children: '[' }), _jsx(Text, { color: active ? 'accent' : 'text', children: label }), _jsx(Text, { color: active ? 'accent' : 'subtle', children: ']' })] }) }));
+ }
+ /** 焦点环里参数段的编码：-2 起按显示顺序递减（-1 是输入框，0.. 是动作入口）。 */
+ const paramFocusOf = (segment) => -2 - PARAM_SEGMENT_ORDER.indexOf(segment);
+@@ -493,12 +493,14 @@
+     const [dailyEgg] = React.useState(() => egg === undefined ? pickSplashEgg() : egg);
+     const font = fontId === undefined ? dailyFont : splashFontById(fontId);
+     const titleFont = resolveSplashTitleFont(font, brand, dailyEgg);
+-    const layout = resolveLaunchpadLayout(columns, rows, {
++    const fullLayout = resolveLaunchpadLayout(columns, rows, {
+         params: hasParams,
+         whale,
+         whaleGirl,
+         font: titleFont,
+     });
++    const compactMenu = !fullLayout.showHints && rows >= 12;
++    const layout = compactMenu ? { ...fullLayout, showHero: false, showHints: true, heroGapRows: 1, hintsGapRows: 0 } : fullLayout;
+     // Tips 自动轮换（第七版，用户要「呼吸感」）：约 10s 一换，与点击/焦点+Enter
+     // 的手动切换**并存**——手动切换改 tipIndex，本 effect 以 tipIndex 为依赖，
+     // 重臂即计时重置（刚点完不会立刻被自动轮换跳走）。只在 Tips 行真的在画、
+@@ -617,6 +619,11 @@
+         // 第七版：Continue 的专属快捷键（keymap 的 `continue` 动作，默认 Alt+R，
+         // 可经 /settings → Shortcuts 重映射）。只在这一屏生效（聊天页不绑这条）；
+         // actions 里没有 continue（无可继续会话）时不放假动作——按下即忽略。
++        if (onParamPick !== undefined && process.env.DEVNEYA_MANAGED_BUILD === '1' && actionMatches('modelPicker', input, key)) {
++            onParamPick('model');
++            event.stopImmediatePropagation();
++            return;
++        }
+         if (actionMatches('continue', input, key)) {
+             const continueAction = actions.find(action => action.id === 'continue');
+             if (continueAction !== undefined) {
+@@ -796,7 +803,7 @@
+         onFocusChange(-1);
+         event.stopImmediatePropagation();
+     });
+-    return (_jsxs(Box, { flexDirection: "column", width: columns, height: rows, onClick: onBlankClick, children: [_jsxs(Box, { flexDirection: "column", flexGrow: 1, alignItems: "center", justifyContent: "center", children: [layout.showHero && (_jsx(LogoV2, { fontId: font.id, egg: dailyEgg, whale: layout.showWhale && whale, whaleIdle: whaleIdle, whaleGirl: layout.showWhale && whaleGirl, brand: brand, starred: starred, onStarClick: onStarClick, skipIntro: true, align: "center", chrome: "minimal", arrangement: "column" })), _jsxs(Box, { flexDirection: "column", width: cardWidth, marginTop: layout.heroGapRows, children: [_jsx(Box, { flexDirection: "column", borderStyle: "round", borderColor: inputFocused ? 'suggestion' : 'inactive', paddingX: 1, width: cardWidth, children: _jsx(SearchBox, { query: query, placeholder: t('launchpad-placeholder'), 
++    return (_jsxs(Box, { flexDirection: "column", width: columns, height: rows, onClick: onBlankClick, children: [_jsxs(Box, { flexDirection: "column", flexGrow: 1, alignItems: "center", justifyContent: "center", children: [compactMenu && _jsxs(Text, { bold: true, children: [_jsx(Text, { color: 'accent', children: '__/\\_/\\__  devneya' }), _jsx(Text, { dimColor: true, children: columns >= 40 ? '  /  DeepSeek Harness' : '' })] }), layout.showHero && (_jsx(LogoV2, { fontId: font.id, egg: dailyEgg, whale: layout.showWhale && whale, whaleIdle: whaleIdle, whaleGirl: layout.showWhale && whaleGirl, brand: brand, starred: starred, onStarClick: onStarClick, skipIntro: true, align: "center", chrome: "minimal", arrangement: "column" })), _jsxs(Box, { flexDirection: "column", width: cardWidth, marginTop: layout.heroGapRows, children: [_jsx(Box, { flexDirection: "column", borderStyle: "round", borderColor: inputFocused ? 'suggestion' : 'inactive', paddingX: 1, width: cardWidth, children: _jsx(SearchBox, { query: query, placeholder: t('launchpad-placeholder'), 
+                                     // 第七版（用户原话「光标永远不消失 哪怕焦点没了也不消失」）：
+                                     // 只要这一屏在，输入光标**常在**——焦点挪到参数段/入口行只影响
+                                     // 外框提亮（inputFocused），不再当光标的开关。
+@@ -812,7 +819,7 @@
+                                             if (command !== undefined) {
+                                                 pickCommand(command.commandLine);
+                                             }
+-                                        } }) }) }))] }), hasParams && layout.showHints && hintsFit && layout.hintsGapRows > 0 && (_jsx(Box, { flexShrink: 0, height: 1 })), layout.showHints && hintsFit && (_jsx(Box, { flexShrink: 0, flexDirection: "row", gap: 2, alignSelf: "center", width: columns, justifyContent: "flex-end", paddingRight: Math.max(0, Math.floor((columns - cardWidth) / 2)), children: chips.map(({ index, label }) => (_jsx(ActionChip, { label: label, focused: focusIndex === index, onActivate: () => onAction(actions[index]), onHover: () => onFocusChange(index), onHoverLeave: () => {
++                                        } }) }) }))] }), hasParams && layout.showHints && hintsFit && layout.hintsGapRows > 0 && (_jsx(Box, { flexShrink: 0, height: 1 })), layout.showHints && hintsFit && (_jsx(Box, { flexShrink: 0, flexDirection: "row", gap: 2, alignSelf: "center", width: columns, justifyContent: "center", children: chips.map(({ index, label }) => (_jsx(ActionChip, { label: label, focused: focusIndex === index, onActivate: () => onAction(actions[index]), onHover: () => onFocusChange(index), onHoverLeave: () => {
+                                 if (focusIndex === index)
+                                     onFocusChange(-1);
+                             } }, actions[index].id))) })), (layout.showTip || rowNotice !== undefined) && (_jsx(Box, { flexShrink: 0, alignSelf: "center", marginTop: layout.tipGapRows, ...(rowNotice === undefined && !firstRun
+--- a/@deepseek-harness-tui/dsh-tui/lib/types/components/LangPicker.js
++++ b/@deepseek-harness-tui/dsh-tui/lib/types/components/LangPicker.js
+@@ -1,5 +1,5 @@
+ import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+-import { LANGS, t } from '../i18n.js';
++import { LANGUAGE_NAMES, LANGS, t } from '../i18n.js';
+ import { Box, Text } from '../ui.js';
+ import { Pane } from './design-system/Pane.js';
+ import { Select } from './Select.js';
+@@ -11,7 +11,7 @@
+ export function LangPicker({ focusIndex, currentLang, onPick, }) {
+     return (_jsx(Pane, { color: "permission", children: _jsxs(Box, { flexDirection: "column", children: [_jsx(Box, { marginBottom: 1, children: _jsx(Text, { color: "remember", bold: true, children: t('lang-picker-title') }) }), _jsx(Select, { options: LANGS.map(lang => ({
+                         value: lang,
+-                        label: lang === 'zh' ? '中文' : 'English',
+-                        description: t(lang === 'zh' ? 'lang-zh-desc' : 'lang-en-desc'),
++                        label: LANGUAGE_NAMES[lang],
++                        description: t(`lang-${lang}-desc`),
+                     })), focusIndex: focusIndex, selectedValue: currentLang, onPick: onPick ? index => onPick(index) : undefined }), _jsx(Text, { dimColor: true, italic: true, children: _jsx(HintLine, { text: t('hint-confirm-exit') }) })] }) }));
+ }
+--- a/@deepseek-harness-tui/dsh-tui/lib/types/screens/Settings.js
++++ b/@deepseek-harness-tui/dsh-tui/lib/types/screens/Settings.js
+@@ -1,13 +1,14 @@
+ import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
+ import React from 'react';
+ import { Box, Text, useInput, useTerminalSize } from '../ui.js';
++import { useWindowLayer } from '../../../../../../window-transition.mjs';
+ import { Divider } from '../components/design-system/Divider.js';
+ import { HintLine } from '../components/design-system/HintLine.js';
+ import { isMod, isPlainReturn } from '../utils/modifiers.js';
+ import { truncateWidth } from '../sessions/format.js';
+ import { stringWidth } from '../ink/stringWidth.js';
+ import { POINTER, TICK, MULTIPLICATION_X } from '../terminal-utils/figures.js';
+-import { getLang, t } from '../i18n.js';
++import { getLang, t, uiLabel } from '../i18n.js';
+ import { SettingsForm } from '../dsh-adapter/settingsEditor.js';
+ import { panelStore } from '../components/sidePanel/PanelStore.js';
+ import { registerBuiltinPanels } from '../components/sidePanel/builtinPanels.js';
+@@ -73,7 +74,7 @@
+ }
+ /** Pick the provider-owned translation for the active language. */
+ function pick(text, descriptions) {
+-    return descriptions?.[getLang()] ?? text;
++    return descriptions?.[getLang()] ?? uiLabel(text);
+ }
+ /**
+  * Pad a glyph to a fixed display width.
+@@ -805,6 +806,7 @@
+         return start >= windowStart && start + entry.lines <= windowStart + viewport;
+     });
+     const inGroup = activeSection !== undefined && activeGroupSpec !== undefined;
++    useWindowLayer('detail', inGroup ? activeGroup.ns : null, inGroup ? activeGroup.id : null);
+     const navigationHint = inGroup ? t('settings-hint-group') : t('settings-hint-list');
+     // The bottom help bar: the focused field's hint on the left (truncated
+     // first), the navigation keys pinned to the right — a truncated hint still
+--- a/@deepseek-harness-tui/dsh-tui/lib/types/screens/Onboarding.js
++++ b/@deepseek-harness-tui/dsh-tui/lib/types/screens/Onboarding.js
+@@ -1,5 +1,6 @@
+ import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+ import React from 'react';
++import { useWindowLayer } from '../../../../../../window-transition.mjs';
+ import { Box, Text, useInput, useTerminalSize } from '../ui.js';
+ import { Divider } from '../components/design-system/Divider.js';
+ import { HintLine } from '../components/design-system/HintLine.js';
+@@ -103,6 +104,8 @@
+     const [workspaceOpen, setWorkspaceOpen] = React.useState(false);
+     const [workspaceIndex, setWorkspaceIndex] = React.useState(0);
+     const [modelGroup, setModelGroup] = React.useState(undefined);
++    useWindowLayer('detail', step, step === 'look' ? lookPane : null,
++        step === 'model' ? modelGroup : null, step === 'model' && workspaceOpen);
+     React.useEffect(() => {
+         let alive = true;
+         void (async () => {
+--- a/@deepseek-harness-tui/dsh-tui/lib/types/dsh-adapter/channel/command-completions.js
++++ b/@deepseek-harness-tui/dsh-tui/lib/types/dsh-adapter/channel/command-completions.js
+@@ -29,7 +29,7 @@
+             if (path.length === 1 && path[0] === 'lang')
+                 return [
+                     { name: 'status', description: 'Show the current UI language', descriptionKey: 'sugg-status-desc' },
+-                    ...LANGS.map(lang => ({ name: lang, description: `Switch the UI language to ${lang}`, descriptionKey: lang === 'zh' ? 'sugg-lang-zh-desc' : 'sugg-lang-en-desc', ...(getLang() === lang ? { tag: 'current' } : {}) })),
++                    ...LANGS.map(lang => ({ name: lang, description: `Switch the UI language to ${lang}`, descriptionKey: `sugg-lang-${lang}-desc`, ...(getLang() === lang ? { tag: 'current' } : {}) })),
+                 ];
+             if (path.length === 1 && path[0] === 'theme')
+                 return [
+--- a/@deepseek-harness-tui/dsh-tui/lib/types/dsh-adapter/channel/model-actions.js
++++ b/@deepseek-harness-tui/dsh-tui/lib/types/dsh-adapter/channel/model-actions.js
+@@ -311,7 +311,7 @@
+         const presets = rosterOf(ctx);
+         if (presets === undefined)
+             return [];
+-        const localized = getLang() === 'en';
++        const localized = getLang() !== 'zh';
+         try {
+             return (await presets.list()).map(preset => ({ id: preset.id, ...(preset.name === undefined ? {} : { name: localized ? tOr(`preset-name-${presetDisplayId(preset.id)}`, preset.name) : preset.name }), ...(preset.description === undefined ? {} : { description: localized ? tOr(`preset-desc-${presetDisplayId(preset.id)}`, preset.description) : preset.description }), ...(preset.broken === undefined ? {} : { broken: preset.broken }), isDefault: preset.id === presets.defaultId }));
+         }
+--- a/dsh-working-activity/lib/types/phrases.js
++++ b/dsh-working-activity/lib/types/phrases.js
+@@ -6,7 +6,9 @@
+  * the active language is resolved per pick via `langNow()`.
+  * @module @deepseek-ai/dsh-working-activity/phrases
+  */
+-import { langNow } from './lang.js';
++import { langNow as activeLanguage } from './lang.js';
++// These optional quip pools are available in English and Chinese.
++const langNow = () => activeLanguage() === 'zh' ? 'zh' : 'en';
+ /** Pick one random entry; repeated draws avoid the previous entry when possible. */
+ export function pickPhrase(entries, previous) {
+     if (entries.length === 0)

@@ -1,0 +1,3 @@
+- insert:
+    - id: devneya-assistant-screen
+      name: './scene-plugin.mjs'

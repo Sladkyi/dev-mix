@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync, lstatSync, linkSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync, lstatSync, linkSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -81,8 +81,15 @@ try {
     process.stdout.write(JSON.stringify(checks) + '\n');
   } else {
     const applicationArgs = process.argv.slice(2);
+    const pluginRoot = fileURLToPath(new URL('./plugins/', import.meta.url));
+    const pluginPatches = readdirSync(pluginRoot, { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name)
+      .sort()
+      .map(name => join(pluginRoot, name, 'cordis.patch.yml'));
     const entry = join(dirname(anchor), 'lib', 'bin.js');
-    process.argv = [process.execPath, entry, '--profile', 'devneya', '--', ...applicationArgs];
+    process.argv = [process.execPath, entry, '--profile', 'devneya',
+      ...pluginPatches.flatMap(file => ['--patch', file]), '--', ...applicationArgs];
     const { runCli } = await import((await import('node:url')).pathToFileURL(entry).href);
     await runCli({ resolvedProfile: { profile, installAnchor: fileURLToPath(new URL('./package.json', import.meta.url)) } });
   }

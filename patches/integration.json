@@ -130,6 +130,14 @@
         {
           "before": "onResolveSdkInstall: installSurfaceFor,",
           "after": "onResolveSdkInstall: process.env.DEVNEYA_MANAGED_BUILD === '1' ? undefined : installSurfaceFor,"
+        },
+        {
+          "before": "getLang, isLang, resolveStartupLang",
+          "after": "getLang, isLang, LANGS, resolveStartupLang"
+        },
+        {
+          "before": "lang: Schema.union(['zh', 'en'])",
+          "after": "lang: Schema.union(LANGS)"
         }
       ]
     },
@@ -286,6 +294,26 @@
         {
           "before": "const LANG_FILE = join(homedir(), '.dsh-tui', 'lang.json');",
           "after": "const LANG_FILE = join(process.env.DEVNEYA_TUI_HOME || join(homedir(), '.dsh-tui'), 'lang.json');"
+        },
+        {
+          "before": "export const LANGS = ['zh', 'en'];",
+          "after": "export const LANGS = ['zh', 'en', 'ru'];"
+        },
+        {
+          "before": "if (env === 'zh' || env === 'en')",
+          "after": "if (isLang(env))"
+        },
+        {
+          "before": "return value === 'zh' || value === 'en';",
+          "after": "return LANGS.includes(value);"
+        },
+        {
+          "before": "const dict = {",
+          "after": "import ru from '../../../../locales/ru-activity.json' with { type: 'json' };\nconst dict = {"
+        },
+        {
+          "before": "const template = entry?.[langNow()] ?? key;",
+          "after": "const language = langNow();\n    const template = (language === 'ru' ? ru[key] ?? entry?.en : entry?.[language]) ?? key;"
         }
       ]
     },
@@ -378,6 +406,30 @@
         {
           "before": "}\n/**\n * The edit branch of",
           "after": "}\n\nasync function saveProvider(host, notify, route, profile, ref, shadowed, apiKey) {\n    let wroteCredential = false;\n    let previousCredential;\n    if (!shadowed && apiKey !== undefined) {\n        // Capture any pre-existing value BEFORE overwriting: when the profile\n        // write below fails, rollback must restore it — an unconditional unset\n        // would destroy the old key of the route being overwritten.\n        previousCredential = await host.readCredential(ref);\n        await host.writeCredential(ref, apiKey);\n        wroteCredential = true;\n    }\n    try {\n        await host.writeProfile(route, profile);\n    }\n    catch (error) {\n        if (wroteCredential) {\n            try {\n                if (previousCredential !== undefined) {\n                    await host.writeCredential(ref, previousCredential);\n                }\n                else {\n                    await host.removeCredential(ref);\n                }\n                notify(t('provider-rollback-ok'));\n            }\n            catch {\n                notify(t('provider-rollback-failed'), { color: 'warning' });\n            }\n        }\n        const err = error instanceof Error ? error.message : String(error);\n        notify(t('provider-write-failed', { err }), { color: 'error', timeoutMs: 8000 });\n        return false;\n    }\n    return true;\n}\n/**\n * The edit branch of"
+        },
+        {
+          "before": "export async function askQuickSetup(ask, host) {",
+          "after": "const DEEPSEEK_ROUTE = 'deepseek';\nconst DEEPSEEK_URL = 'https://api.deepseek.com';\nconst DEEPSEEK_API = 'openai-completions';\n\nfunction savedDeepSeekRoute(host) {\n    return host.listConfiguredProviders().find(row => row.route === DEEPSEEK_ROUTE &&\n        row.ref === deriveKeyRef(DEEPSEEK_ROUTE) && row.baseURL === DEEPSEEK_URL &&\n        row.api === DEEPSEEK_API && !row.hasCustomHeaders && row.modelEntries?.length > 0);\n}\n\nasync function discoverDeepSeekModels(host, apiKey) {\n    const rows = await host.discoverModels({\n        baseURL: DEEPSEEK_URL, api: DEEPSEEK_API, apiKey, signal: AbortSignal.timeout(10000),\n    }).catch(() => []);\n    const byId = new Map(rows.map(row => [row.id, row]));\n    const families = [\n        ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-chat'],\n        ['deepseek-v4-pro', 'deepseek-reasoner'],\n    ];\n    return families.map(ids => ids.find(id => byId.has(id))).filter(Boolean)\n        .map(id => ({ id, ...capsOf(byId.get(id)) }));\n}\n\nasync function refreshDeepSeekModels(host, notify) {\n    const saved = savedDeepSeekRoute(host);\n    if (saved === undefined)\n        return 'failed';\n    const apiKey = host.envValue(saved.ref) ?? await host.readCredential(saved.ref);\n    if (!apiKey) {\n        notify(t('devneya-setup-check-failed'), { color: 'warning' });\n        return 'failed';\n    }\n    notify(t('devneya-setup-checking'));\n    const available = await discoverDeepSeekModels(host, apiKey);\n    if (available.length === 0) {\n        notify(t('devneya-setup-check-failed'), { color: 'warning' });\n        return 'failed';\n    }\n    const current = savedDeepSeekRoute(host);\n    if (current === undefined)\n        return 'failed';\n    const ids = new Set(current.modelEntries.map(model => model.id));\n    const additions = available.filter(model => !ids.has(model.id));\n    if (additions.length > 0) {\n        await host.mutateProfile(DEEPSEEK_ROUTE, [{ op: 'set', path: ['models'], value: [...current.modelEntries, ...additions] }]);\n    }\n    notify(t('devneya-setup-refreshed'), { color: 'success' });\n    return 'updated';\n}\n\nexport async function askQuickSetup(ask, host) {"
+        },
+        {
+          "before": "                ...(canAddDeepSeek ? [{ label: 'DeepSeek' }] : []),",
+          "after": "                ...(canAddDeepSeek ? [{ label: 'DeepSeek' }] : []),\n                ...(savedDeepSeekRoute(host) ? [{ label: t('devneya-setup-refresh') }] : []),"
+        },
+        {
+          "before": "    if (selected === t('devneya-setup-other'))",
+          "after": "    if (selected === t('devneya-setup-refresh'))\n        return refreshDeepSeekModels(host, notify);\n    if (selected === t('devneya-setup-other'))"
+        },
+        {
+          "before": "    const baseURL = 'https://api.deepseek.com';\n    const api = 'openai-completions';\n    for (let attempt = 0; attempt < MAX_RETRY; attempt += 1) {",
+          "after": "    for (let attempt = 0; attempt < MAX_RETRY; attempt += 1) {"
+        },
+        {
+          "before": "        const rows = await host.discoverModels({\n            baseURL, api, apiKey, signal: AbortSignal.timeout(10000),\n        }).catch(() => []);\n        const model = ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-chat', 'deepseek-v4-pro', 'deepseek-reasoner']\n            .find(id => rows.some(row => row.id === id));",
+          "after": "        const models = await discoverDeepSeekModels(host, apiKey);\n        const model = models[0]?.id;"
+        },
+        {
+          "before": "{ apiKeyEnv: ref, baseURL, api, models: [{ id: model }] }",
+          "after": "{ apiKeyEnv: ref, baseURL: DEEPSEEK_URL, api: DEEPSEEK_API, models }"
         }
       ]
     },
@@ -387,6 +439,22 @@
       "path": "lib/types/screens/Chat.js",
       "sha256": "8aa6a3c08cba215efa43515444498ccd66956e3ebffbd6319efc52b4f41a2387",
       "replacements": [
+        {
+          "before": "import { usePageInset }",
+          "after": "import { useWindowLayer } from '../../../../../../window-transition.mjs';\nimport { usePageInset }"
+        },
+        {
+          "before": "    // 浮层整体挂载条件：与内部各面板的可见条件同值（数据门在\n    // dialogOverlayVisible 里逐面板镜像）。关闭时把整个 absolute 浮层从树里\n    // 移除——渲染器的\"移除 absolute 节点\"检测只看被移除子树自身的\n    // style.position（dom.ts collectRemovedRects），若浮层常驻、只移除其\n    // 普通子节点，blit 解毒不触发，被覆盖的转录行会在 blit-skip 后留空\n    // （Esc 关 picker 一片空白的根因）。\n    const dialogOverlayOpen = dialogOverlayVisible(overlay, {\n        workspaceTargetCount: workspaceTargets.length,\n        effortOptionCount: effortOptions.length,\n        presetOptionCount: presetOptions.length,\n        panelCount: panelPickerRows.length,\n    }) && !(overlay.kind === 'permission'\n        && (approvalSnapshot !== null || questionSnapshot !== null || dialogSnapshot !== null));\n",
+          "after": ""
+        },
+        {
+          "before": "    if (interruptPanel !== null && screenOpen) {",
+          "after": "    // Match the visibility gate of each picker. Unmounting the absolute overlay\n    // itself on close lets Ink repaint the transcript underneath it.\n    const dialogOverlayOpen = dialogOverlayVisible(overlay, {\n        workspaceTargetCount: workspaceTargets.length,\n        effortOptionCount: effortOptions.length,\n        presetOptionCount: presetOptions.length,\n        panelCount: panelPickerRows.length,\n    }) && !(overlay.kind === 'permission'\n        && (approvalSnapshot !== null || questionSnapshot !== null || dialogSnapshot !== null));\n    const covered = launchpadGate();\n    const page = channel.pluginScene ? 'plugin' : onboardingOpen ? 'onboarding'\n        : covered && supervisorOpen ? 'supervisor' : covered && treeOpen ? 'tree'\n        : covered && settingsOpen ? 'settings' : covered && agentView !== null ? 'sessions'\n        : covered && subagentDetailId !== null ? 'subagent' : covered && jobsPanelOpen ? 'jobs'\n        : covered && btwSceneOpen ? 'btw' : covered && subagentDashboardOpen ? 'agents'\n        : covered && sceneOpen ? 'trajectory' : launchpadShown ? 'launchpad' : 'chat';\n    const interrupted = interruptPanel !== null && screenOpen;\n    const pickerVisible = !interrupted && dialogOverlayOpen && (page === 'chat' || page === 'launchpad' && launchpadOverlayUp);\n    const picker = pickerVisible ? [overlay.kind] : [];\n    if (pickerVisible && overlay.kind === 'workspace-flow')\n        picker.push(overlay.flow.title, overlay.input?.choiceId);\n    if (pickerVisible && overlay.kind === 'rewind')\n        picker.push(overlay.confirm !== null);\n    const question = questionSnapshot === null ? null : ['question', questionSnapshot.key, questionMinimized];\n    const approval = approvalSnapshot === null ? null : ['approval', approvalSnapshot.key];\n    const chatDialog = approval ?? (dialogSnapshot !== null ? ['dialog', dialogSnapshot.key]\n        : overlay.kind === 'tips' ? ['tips'] : recap !== null && (!recap.auto || recap.expanded) ? ['recap']\n        : btwOverlayOpen && !sidePanel.enabledPanelIds.includes('btw') ? ['btw'] : question);\n    const chatLayer = [\n        sidePanel.split ? sidePanel.activePanelId : null, promptEditorOpen,\n        activePreview !== null && !activePreview.peek && imagePreviewOwned ? activePreview.image.id : null,\n        starModal !== null, couponVisible,\n    ];\n    useWindowLayer('page', page, channel.pluginScene?.id,\n        page === 'chat' ? channel.sessionId : page === 'subagent' ? subagentDetailId : null,\n        picker, interrupted ? approval ?? question : page === 'chat' ? chatDialog : null,\n        page === 'chat' && !interrupted ? chatLayer : null);\n    if (interrupted) {"
+        },
+        {
+          "before": "            backendLabel: kernelCurrentOption?.shortLabel,\n        });",
+          "after": "            backendLabel: kernelCurrentOption?.shortLabel,\n        });\n        if (process.env.DEVNEYA_MANAGED_BUILD === '1')\n            launchpadActions.unshift({ id: 'project', command: 'project', labelKey: 'devneya-project-menu' });"
+        },
         {
           "before": "import { runOAuthLogin, runProviderWizard }",
           "after": "import { askQuickSetup, runOAuthLogin, runProviderWizard }"
@@ -438,6 +506,30 @@
         {
           "before": "                if (estimate !== undefined) {\n                    if (hasAmount) {\n                        lines.push(t('cost-session-estimate', { cost: estimate.total.toFixed(2) }));\n                        lines.push(`${t('cost-split-main', { cost: estimate.main.toFixed(2) })} · ${t('cost-split-subagent', { cost: estimate.subagent.toFixed(2) })}`);\n                    }\n                    if (estimate.unpricedTokens > 0) {\n                        lines.push(t('cost-unpriced', { tokens: formatTokens(estimate.unpricedTokens) }));\n                    }\n                }\n                lines.push(t(hasAmount ? 'cost-note' : 'cost-note-no-amount'));\n                setHelpOpen(false);\n                channel.pushLocal('/cost', lines);",
           "after": "                const showEstimate = rubPerCny => {\n                    if (hasAmount) {\n                        lines.push(t('cost-session-estimate', { cost: formatCny(estimate.total, rubPerCny) }));\n                        lines.push(`${t('cost-split-main', { cost: formatCny(estimate.main, rubPerCny) })} · ${t('cost-split-subagent', { cost: formatCny(estimate.subagent, rubPerCny) })}`);\n                    }\n                    if ((estimate?.unpricedTokens ?? 0) > 0)\n                        lines.push(t('cost-unpriced', { tokens: formatTokens(estimate.unpricedTokens) }));\n                    lines.push(t(hasAmount ? 'cost-note' : 'cost-note-no-amount'));\n                    channel.pushLocal('/cost', lines);\n                };\n                setHelpOpen(false);\n                if (hasAmount)\n                    void loadCnyRubRate().then(showEstimate);\n                else\n                    showEstimate();"
+        },
+        {
+          "before": "recents: modelProviderTabs ? modelRecents : undefined, open: overlay.kind === 'model',",
+          "after": "recents: modelProviderTabs ? modelRecents : undefined, open: overlay.kind === 'model', quickSearch: process.env.DEVNEYA_MANAGED_BUILD === '1',"
+        },
+        {
+          "before": "        if (overlay.kind === 'model') {\n            if (actionMatches('sidePanel',",
+          "after": "        if (managedSetup && (overlay.kind === 'none' || overlay.kind === 'model') && actionMatches('modelPicker', input, key)) {\n            if (overlay.kind === 'model')\n                modelPicker.cancel();\n            else\n                runCommand('model');\n            event.stopImmediatePropagation();\n            return;\n        }\n        if (overlay.kind === 'model') {\n            if (actionMatches('sidePanel',"
+        },
+        {
+          "before": "modelPicker.handleKey(input, key, confirm);",
+          "after": "modelPicker.handleKey(input, key, confirm, event.isPasted === true);"
+        },
+        {
+          "before": "models: modelPicker.models, focusIndex: modelPicker.index,",
+          "after": "models: modelPicker.models, query: modelPicker.query, filterActive: modelPicker.filterActive, focusIndex: modelPicker.index,"
+        },
+        {
+          "before": "index: getLang() === 'zh' ? 0 : 1",
+          "after": "index: LANGS.indexOf(getLang())"
+        },
+        {
+          "before": "if (overlay.kind === 'lang') {\n            if (key.upArrow || key.downArrow) {\n                dispatchOverlay({ type: 'move', delta: key.upArrow ? -1 : 1, count: 2 });",
+          "after": "if (overlay.kind === 'lang') {\n            if (key.upArrow || key.downArrow) {\n                dispatchOverlay({ type: 'move', delta: key.upArrow ? -1 : 1, count: LANGS.length });"
         }
       ]
     },
@@ -447,6 +539,10 @@
       "path": "lib/types/i18n.js",
       "sha256": "f4e395fce50ac92666efdc75e0e6372987523ba2e379529c89d7c8313ba51a0a",
       "replacements": [
+        {
+          "before": "    'launchpad-action-help':",
+          "after": "    'devneya-project-menu': { zh: '项目概览', en: 'Project overview' },\n    'launchpad-action-help':"
+        },
         {
           "before": "    'provider-q-mode':",
           "after": "    'devneya-setup-title': { zh: '选择模型提供方', en: 'Choose a provider' },\n    'devneya-setup-other': { zh: '其他提供方', en: 'Other provider' },\n    'devneya-setup-skip': { zh: '暂时跳过', en: 'Skip for now' },\n    'devneya-setup-key': { zh: '输入 DeepSeek API key', en: 'Enter your DeepSeek API key' },\n    'devneya-setup-key-help': { zh: '在 platform.deepseek.com 获取密钥', en: 'Get a key at platform.deepseek.com. It is saved on this device.' },\n    'devneya-setup-checking': { zh: '正在验证 DeepSeek 连接…', en: 'Checking the DeepSeek connection…' },\n    'devneya-setup-check-failed': { zh: '无法连接 DeepSeek。请检查密钥和网络。', en: 'Could not connect to DeepSeek. Check your API key and connection, then try again.' },\n    'provider-q-mode':"
@@ -510,6 +606,70 @@
         {
           "before": "    'balance-currency': { zh: '{{currency}} 总额 {{total}} · 赠送 {{granted}} · 充值 {{toppedUp}}', en: '{{currency}} total {{total}} · granted {{granted}} · topped up {{toppedUp}}' },",
           "after": "    'balance-currency': { zh: '总额 {{total}} · 赠送 {{granted}} · 充值 {{toppedUp}}', en: 'Total {{total}} · granted {{granted}} · topped up {{toppedUp}}' },"
+        },
+        {
+          "before": "    'picker-title-model':",
+          "after": "    'model-group-all': { zh: '全部模型', en: 'All models' },\n    'model-search-hint': { zh: '输入模型或提供方名称搜索', en: 'Type to search models or providers' },\n    'model-search-query': { zh: '搜索：{{query}}', en: 'Search: {{query}}' },\n    'model-search-empty': { zh: '没有匹配的模型', en: 'No matching models' },\n    'picker-title-model':"
+        },
+        {
+          "before": "    'devneya-setup-checking':",
+          "after": "    'devneya-setup-refresh': { zh: '刷新 DeepSeek 模型', en: 'Refresh DeepSeek models' },\n    'devneya-setup-refreshed': { zh: 'DeepSeek 模型已刷新。用 /model 切换。', en: 'DeepSeek models refreshed. Use /model to switch.' },\n    'devneya-setup-checking':"
+        },
+        {
+          "before": "const PREFS_DIR = DATA_DIR;",
+          "after": "import russian from '../../../../../locales/ru.json' with { type: 'json' };\nimport russianLabels from '../../../../../locales/ru-labels.json' with { type: 'json' };\nconst PREFS_DIR = DATA_DIR;"
+        },
+        {
+          "before": "export const LANGS = ['zh', 'en'];",
+          "after": "export const LANGUAGE_NAMES = { zh: '中文', en: 'English', ru: 'Русский' };\nexport const LANGS = Object.keys(LANGUAGE_NAMES);"
+        },
+        {
+          "before": "    'lang-zh-desc': { zh: '简体中文（默认）', en: 'Simplified Chinese (default)' },",
+          "after": "    'lang-zh-desc': { zh: '简体中文', en: 'Simplified Chinese' },\n    'lang-ru-desc': { zh: '俄语', en: 'Russian' },\n    'sugg-lang-ru-desc': { zh: '切换界面语言到俄语', en: 'Switch the UI language to Russian' },"
+        },
+        {
+          "before": "'切换      /lang en | /lang zh', en: 'Switch      /lang en | /lang zh'",
+          "after": "'切换      /lang en | /lang ru | /lang zh', en: 'Switch      /lang en | /lang ru | /lang zh'"
+        },
+        {
+          "before": "（en / zh）', en: 'Unknown language \"{{lang}}\" · /lang to view all (en / zh)",
+          "after": "（en / ru / zh）', en: 'Unknown language \"{{lang}}\" · /lang to view all (en / ru / zh)"
+        },
+        {
+          "before": "let activeLang = resolveStartupLang();",
+          "after": "for (const [key, ru] of Object.entries(russian))\n    dict[key] = { ...dict[key], ru };\nlet activeLang = resolveStartupLang();\nexport function uiLabel(text) {\n    return activeLang === 'ru' && Object.hasOwn(russianLabels, text) ? russianLabels[text] : text;\n}"
+        },
+        {
+          "before": "return value === 'zh' || value === 'en';",
+          "after": "return LANGS.includes(value);"
+        },
+        {
+          "before": "pickText(entry?.[activeLang], params) ?? key",
+          "after": "pickText(entry, params) ?? key"
+        },
+        {
+          "before": "pickText(entry?.[activeLang], params) ?? fallback",
+          "after": "pickText(entry, params) ?? fallback"
+        },
+        {
+          "before": "    en: new Intl.PluralRules('en'),",
+          "after": "    en: new Intl.PluralRules('en'),\n    ru: new Intl.PluralRules('ru'),"
+        },
+        {
+          "before": "function pickText(text, params) {",
+          "after": "function pickText(entry, params) {\n    const lang = activeLang === 'ru' && entry?.ru === undefined ? 'en' : activeLang;\n    const text = entry?.[lang];"
+        },
+        {
+          "before": "pluralRules[activeLang].select",
+          "after": "pluralRules[lang].select"
+        },
+        {
+          "before": "return category === 'one' ? text.one : text.other;",
+          "after": "return text[category] ?? text.other;"
+        },
+        {
+          "before": "return locale.startsWith('zh') ? 'zh' : 'en';",
+          "after": "return locale.startsWith('ru') ? 'ru' : locale.startsWith('zh') ? 'zh' : 'en';"
         }
       ]
     },
@@ -682,6 +842,10 @@
         {
           "before": "description: 'Re-run the first-run guide (API key / language + theme / model + workspace / shortcuts)'",
           "after": "description: process.env.DEVNEYA_MANAGED_BUILD === '1' ? 'Connect a provider' : 'Re-run the first-run guide (API key / language + theme / model + workspace / shortcuts)'"
+        },
+        {
+          "before": "Switch the UI language (en / zh)",
+          "after": "Switch the UI language (en / ru / zh)"
         }
       ]
     },
@@ -702,6 +866,326 @@
         {
           "before": "        return rate;\n    })();",
           "after": "        return rate;\n    });"
+        }
+      ]
+    },
+    {
+      "package": "@deepseek-harness-tui/dsh-tui",
+      "version": "0.15.0",
+      "path": "lib/types/modelGroups.js",
+      "sha256": "f4a74ace30d94f4d555026beb88177937b4e93a964daa03f59ba97e00983ff8e",
+      "replacements": [
+        {
+          "before": "export const RECENTS_GROUP_PROVIDER = '__recents__';",
+          "after": "export const RECENTS_GROUP_PROVIDER = '__recents__';\nexport const ALL_MODELS_PROVIDER = '__all_models__';\n\nexport function filterModelCatalog(models, providers, query) {\n    const terms = query.trim().toLowerCase().split(/\\s+/u).filter(Boolean);\n    if (terms.length === 0)\n        return models;\n    const providerNames = new Map(providers.map(provider => [provider.id, provider.name]));\n    return models.filter(model => {\n        const text = [model.provider, providerNames.get(model.provider), model.id, model.name].join(' ').toLowerCase();\n        return terms.every(term => text.includes(term));\n    });\n}"
+        }
+      ]
+    },
+    {
+      "package": "@deepseek-harness-tui/dsh-tui",
+      "version": "0.15.0",
+      "path": "lib/types/screens/chat/useModelPicker.js",
+      "sha256": "5d02ae836f03404028c7e4dc0bc2d04db935bd94999d89cd209029c6709bff3a",
+      "replacements": [
+        {
+          "before": "deriveModelGroups, modelPickerLanding, recentCatalogModels, RECENTS_GROUP_PROVIDER",
+          "after": "ALL_MODELS_PROVIDER, deriveModelGroups, filterModelCatalog, modelPickerLanding, recentCatalogModels, RECENTS_GROUP_PROVIDER"
+        },
+        {
+          "before": "open, onPick, onCancel })",
+          "after": "open, onPick, onCancel, quickSearch = false })"
+        },
+        {
+          "before": "    const groups = React.useMemo(() => providerTabs ? deriveModelGroups(models, providers, recents) : [], [models, providers, recents, providerTabs]);",
+          "after": "    const recent = React.useMemo(() => recents === undefined ? [] : recentCatalogModels(recents, models), [recents, models]);\n    const orderedModels = React.useMemo(() => {\n        if (!quickSearch || recent.length === 0)\n            return models;\n        const recentKeys = new Set(recent.map(modelKey));\n        return [...recent, ...models.filter(model => !recentKeys.has(modelKey(model)))];\n    }, [quickSearch, recent, models]);\n    const groups = React.useMemo(() => {\n        if (!providerTabs)\n            return [];\n        const catalogGroups = deriveModelGroups(models, providers, recents);\n        return quickSearch ? [{ provider: ALL_MODELS_PROVIDER, count: models.length }, ...catalogGroups] : catalogGroups;\n    }, [models, providers, recents, providerTabs, quickSearch]);\n    const [query, setQuery] = React.useState('');\n    const queryRef = React.useRef('');"
+        },
+        {
+          "before": "    const modelsFor = (provider) => recents === undefined ? models : provider === RECENTS_GROUP_PROVIDER\n        ? recentCatalogModels(recents, models)\n        : models.filter(model => model.provider === provider);",
+          "after": "    const modelsFor = (provider) => {\n        if (quickSearch && queryRef.current !== '')\n            return filterModelCatalog(orderedModels, providers, queryRef.current);\n        if (!providerTabs || provider === ALL_MODELS_PROVIDER)\n            return orderedModels;\n        return provider === RECENTS_GROUP_PROVIDER ? recent : models.filter(model => model.provider === provider);\n    };"
+        },
+        {
+          "before": "        const provider = !providerTabs ? channel.provider : groups.some(group => group.provider === value.provider) ? value.provider : RECENTS_GROUP_PROVIDER;",
+          "after": "        const provider = !providerTabs ? channel.provider\n            : groups.some(group => group.provider === value.provider) ? value.provider\n                : quickSearch ? ALL_MODELS_PROVIDER : RECENTS_GROUP_PROVIDER;"
+        },
+        {
+          "before": "const listed = React.useMemo(() => modelsFor(provider), [provider, models, recents]);",
+          "after": "const listed = modelsFor(provider);"
+        },
+        {
+          "before": "        const landing = modelPickerLanding(models, channel.provider, channel.model, recents);",
+          "after": "        const landing = modelPickerLanding(models, channel.provider, channel.model, recents);\n        queryRef.current = '';\n        setQuery('');"
+        },
+        {
+          "before": "const initial = providerTabs ? { provider: landing.group ?? RECENTS_GROUP_PROVIDER, index: landing.index }",
+          "after": "const initial = providerTabs ? { provider: quickSearch ? ALL_MODELS_PROVIDER : landing.group ?? RECENTS_GROUP_PROVIDER, index: landing.index }"
+        },
+        {
+          "before": "        if (!groups.some(group => group.provider === provider))\n            return;\n        const current = normalize(cursorRef.current);",
+          "after": "        if (!groups.some(group => group.provider === provider))\n            return;\n        queryRef.current = '';\n        setQuery('');\n        const current = normalize(cursorRef.current);"
+        },
+        {
+          "before": "    const handleKey = (input, key, plainReturn) => {",
+          "after": "    const updateQuery = value => {\n        if (value === queryRef.current)\n            return;\n        queryRef.current = value;\n        setQuery(value);\n        focus({ provider: ALL_MODELS_PROVIDER, index: 0 });\n        setCursorZone('model');\n    };\n    const handleKey = (input, key, plainReturn, pasted = false) => {"
+        },
+        {
+          "before": "        else if (key.escape || (key.ctrl && input === 'c')) {\n            cancel();\n        }\n    };\n    return {\n        groups,",
+          "after": "        else if (key.escape || (key.ctrl && input === 'c')) {\n            cancel();\n        }\n        else if (quickSearch && (key.backspace || key.delete)) {\n            updateQuery(Array.from(queryRef.current).slice(0, -1).join(''));\n        }\n        else if (quickSearch && (pasted || (!key.ctrl && !key.meta && !key.super))) {\n            const text = input.replace(/[\\u0000-\\u001f\\u007f-\\u009f]/gu, '');\n            if (text !== '')\n                updateQuery((queryRef.current + text).slice(0, 160));\n        }\n    };\n    return {\n        query: quickSearch ? query : undefined,\n        filterActive: quickSearch && query.trim() !== '',\n        groups,"
+        }
+      ]
+    },
+    {
+      "package": "@deepseek-harness-tui/dsh-tui",
+      "version": "0.15.0",
+      "path": "lib/types/components/ModelPicker.js",
+      "sha256": "e9cdcb6783f8a3da37bd807f94ac8b934ac25094a682dc66c1f4f2ab5aacc336",
+      "replacements": [
+        {
+          "before": "import { RECENTS_GROUP_PROVIDER }",
+          "after": "import { ALL_MODELS_PROVIDER, RECENTS_GROUP_PROVIDER }"
+        },
+        {
+          "before": "focusIndex, currentModel, loading, efforts,",
+          "after": "focusIndex, currentModel, loading, query, filterActive, efforts,"
+        },
+        {
+          "before": "    const frameRows = showProviders ? 7 : 6;",
+          "after": "    const frameRows = (showProviders ? 7 : 6) + (query !== undefined ? 1 : 0);"
+        },
+        {
+          "before": "children: t('picker-title-model') }), showHeaderHints ? shortcutBar : null,",
+          "after": "children: t('picker-title-model') }), query !== undefined ? _jsx(Text, { wrap: \"truncate\", dimColor: query === '', children: query === '' ? t('model-search-hint') : t('model-search-query', { query }) }) : null, showHeaderHints ? shortcutBar : null,"
+        },
+        {
+          "before": "group.provider === RECENTS_GROUP_PROVIDER ? t('picker-group-recent') : group.label",
+          "after": "group.provider === ALL_MODELS_PROVIDER ? t('model-group-all') : group.provider === RECENTS_GROUP_PROVIDER ? t('picker-group-recent') : group.label"
+        },
+        {
+          "before": "t(loading ? 'model-loading' : provider === RECENTS_GROUP_PROVIDER ? 'picker-recents-empty' : 'picker-models-empty')",
+          "after": "t(loading ? 'model-loading' : filterActive ? 'model-search-empty' : provider === RECENTS_GROUP_PROVIDER ? 'picker-recents-empty' : 'picker-models-empty')"
+        },
+        {
+          "before": "onFocus(absoluteIndex); }, children: provider === RECENTS_GROUP_PROVIDER ?",
+          "after": "onFocus(absoluteIndex); if (query !== undefined) onConfirm(); }, children: provider === ALL_MODELS_PROVIDER || provider === RECENTS_GROUP_PROVIDER ?"
+        }
+      ]
+    },
+    {
+      "package": "@deepseek-harness-tui/dsh-tui",
+      "version": "0.15.0",
+      "path": "lib/types/utils/keymap.js",
+      "sha256": "fa6546c0ee7307be34a072b8fd7cd31538eda75b738c6344e086f59e1024373b",
+      "replacements": [
+        {
+          "before": "    { id: 'continue', defaults: ['alt+r'] },",
+          "after": "    { id: 'continue', defaults: ['alt+r'] },\n    ...(process.env.DEVNEYA_MANAGED_BUILD === '1' ? [{ id: 'modelPicker', defaults: ['alt+m'] }] : []),"
+        }
+      ]
+    },
+    {
+      "package": "@deepseek-harness-tui/dsh-tui",
+      "version": "0.15.0",
+      "path": "lib/types/settings/definitions.js",
+      "sha256": "87d7ffe69ebf52524d6ea7c951b2385f4c0224e5254b250c2babb75b2ba5a4ae",
+      "replacements": [
+        {
+          "before": "    continue: {\n        label:",
+          "after": "    modelPicker: {\n        label: 'Model picker shortcut',\n        zh: '模型切换快捷键',\n        hintEn: d => 'Open the model picker. Default: ' + d + '.',\n        hintZh: d => '打开模型选择器。默认 ' + d + '。',\n    },\n    continue: {\n        label:"
+        },
+        {
+          "before": "{ value: 'en', label: 'English', descriptions: { zh: '英文' } },",
+          "after": "{ value: 'en', label: 'English', descriptions: { zh: '英文' } },\n            { value: 'ru', label: 'Русский' },"
+        }
+      ]
+    },
+    {
+      "package": "@deepseek-harness-tui/dsh-tui",
+      "version": "0.15.0",
+      "path": "lib/types/ink/ink.js",
+      "sha256": "5a0e7f5806eb34e9c4c0d512bdf76b012554b9e7fce9aef06ec453d2c37f4e3c",
+      "replacements": [
+        {
+          "before": "import { emptyFrame }",
+          "after": "import { WindowTransition } from '../../../../../../window-transition.mjs';\nimport { emptyFrame }"
+        },
+        {
+          "before": "export default class Ink {",
+          "after": "export default class Ink {\n    windowMotion = new WindowTransition();"
+        },
+        {
+          "before": "        let prevFrame = this.frontFrame;",
+          "after": "        const folded = this.windowMotion.present(this, frame);\n        const visibleFrame = folded?.next ?? frame;\n        let prevFrame = folded?.previous ?? this.frontFrame;"
+        },
+        {
+          "before": "const diff = this.log.render(prevFrame, frame,",
+          "after": "const diff = this.log.render(prevFrame, visibleFrame,"
+        },
+        {
+          "before": "if (renderStart - this.lastPoolResetTime > 5 * 60 * 1000)",
+          "after": "if (!this.windowMotion.animation && renderStart - this.lastPoolResetTime > 5 * 60 * 1000)"
+        },
+        {
+          "before": "const visible = accessibility || target !== null &&",
+          "after": "const visible = accessibility || !this.windowMotion.animation && target !== null &&"
+        },
+        {
+          "before": "    dispatchKeyboardEvent(parsedKey) {",
+          "after": "    dispatchKeyboardEvent(parsedKey) {\n        this.windowMotion.finish(this);"
+        },
+        {
+          "before": "    dispatchClick(col, row, button = 0, deferProbe = false) {",
+          "after": "    dispatchClick(col, row, button = 0, deferProbe = false) {\n        if (this.windowMotion.finish(this)) return true;"
+        },
+        {
+          "before": "    resetFramesForAltScreen() {",
+          "after": "    resetFramesForAltScreen(keepWindowFold = false) {\n        if (keepWindowFold && this.windowMotion.animation)\n            this.windowMotion.animation.display = undefined;\n        else\n            this.windowMotion.reset();"
+        },
+        {
+          "before": "this.options.stdout.write(HIDE_CURSOR + SGR_RESET + ERASE_SCROLLBACK + ERASE_SCREEN + CURSOR_HOME);\n        if (this.altScreenActive) {\n            this.resetFramesForAltScreen();",
+          "after": "this.options.stdout.write(HIDE_CURSOR + SGR_RESET + ERASE_SCROLLBACK + ERASE_SCREEN + CURSOR_HOME);\n        if (this.altScreenActive) {\n            this.resetFramesForAltScreen(true);"
+        },
+        {
+          "before": "        const resetOldPointerContext = () => {",
+          "after": "        this.windowMotion.reset();\n        const resetOldPointerContext = () => {"
+        },
+        {
+          "before": "        this.isPaused = true;",
+          "after": "        this.windowMotion.finish(this);\n        this.isPaused = true;"
+        },
+        {
+          "before": "        this.isDetachedForShutdown = true;",
+          "after": "        this.windowMotion.reset();\n        this.isDetachedForShutdown = true;"
+        },
+        {
+          "before": "    unmount(error) {",
+          "after": "    unmount(error) {\n        this.windowMotion.finish(this);"
+        }
+      ]
+    },
+    {
+      "package": "@deepseek-harness-tui/dsh-tui",
+      "version": "0.15.0",
+      "path": "lib/types/screens/Launchpad.js",
+      "sha256": "dfe829dcfae3a9419322905c08b61a2b30c61c6cfcdfe73f0be52225dfefe07b",
+      "replacements": [
+        {
+          "before": "    const layout = resolveLaunchpadLayout(columns, rows, {",
+          "after": "    const fullLayout = resolveLaunchpadLayout(columns, rows, {"
+        },
+        {
+          "before": "        font: titleFont,\n    });",
+          "after": "        font: titleFont,\n    });\n    const compactMenu = !fullLayout.showHints && rows >= 12;\n    const layout = compactMenu ? { ...fullLayout, showHero: false, showHints: true, heroGapRows: 1, hintsGapRows: 0 } : fullLayout;"
+        },
+        {
+          "before": "children: [layout.showHero && (_jsx(LogoV2,",
+          "after": "children: [compactMenu && _jsxs(Text, { bold: true, children: [_jsx(Text, { color: 'accent', children: '__/\\\\_/\\\\__  devneya' }), _jsx(Text, { dimColor: true, children: columns >= 40 ? '  /  DeepSeek Harness' : '' })] }), layout.showHero && (_jsx(LogoV2,"
+        },
+        {
+          "before": "children: _jsx(Text, { color: active ? 'suggestion' : undefined, bold: active, dimColor: !active, children: ` ${label} ` })",
+          "after": "children: _jsxs(Text, { bold: active, children: [_jsx(Text, { color: active ? 'accent' : 'subtle', children: '[' }), _jsx(Text, { color: active ? 'accent' : 'text', children: label }), _jsx(Text, { color: active ? 'accent' : 'subtle', children: ']' })] })"
+        },
+        {
+          "before": "justifyContent: \"flex-end\", paddingRight: Math.max(0, Math.floor((columns - cardWidth) / 2))",
+          "after": "justifyContent: \"center\""
+        },
+        {
+          "before": "        if (actionMatches('continue', input, key)) {",
+          "after": "        if (onParamPick !== undefined && process.env.DEVNEYA_MANAGED_BUILD === '1' && actionMatches('modelPicker', input, key)) {\n            onParamPick('model');\n            event.stopImmediatePropagation();\n            return;\n        }\n        if (actionMatches('continue', input, key)) {"
+        }
+      ]
+    },
+    {
+      "package": "@deepseek-harness-tui/dsh-tui",
+      "version": "0.15.0",
+      "path": "lib/types/components/LangPicker.js",
+      "sha256": "267b81c530ee7ac40f44972f60b61163b0612d7e1954db9a25b741c7158164ac",
+      "replacements": [
+        {
+          "before": "import { LANGS, t }",
+          "after": "import { LANGUAGE_NAMES, LANGS, t }"
+        },
+        {
+          "before": "lang === 'zh' ? '中文' : 'English'",
+          "after": "LANGUAGE_NAMES[lang]"
+        },
+        {
+          "before": "lang === 'zh' ? 'lang-zh-desc' : 'lang-en-desc'",
+          "after": "`lang-${lang}-desc`"
+        }
+      ]
+    },
+    {
+      "package": "@deepseek-harness-tui/dsh-tui",
+      "version": "0.15.0",
+      "path": "lib/types/screens/Settings.js",
+      "sha256": "a66dc9d46c892faed28147f8b4eacf975160ac973c29fd94abf045574816afac",
+      "replacements": [
+        {
+          "before": "import { Divider }",
+          "after": "import { useWindowLayer } from '../../../../../../window-transition.mjs';\nimport { Divider }"
+        },
+        {
+          "before": "    const inGroup = activeSection !== undefined && activeGroupSpec !== undefined;",
+          "after": "    const inGroup = activeSection !== undefined && activeGroupSpec !== undefined;\n    useWindowLayer('detail', inGroup ? activeGroup.ns : null, inGroup ? activeGroup.id : null);"
+        },
+        {
+          "before": "import { getLang, t }",
+          "after": "import { getLang, t, uiLabel }"
+        },
+        {
+          "before": "return descriptions?.[getLang()] ?? text;",
+          "after": "return descriptions?.[getLang()] ?? uiLabel(text);"
+        }
+      ]
+    },
+    {
+      "package": "@deepseek-harness-tui/dsh-tui",
+      "version": "0.15.0",
+      "path": "lib/types/screens/Onboarding.js",
+      "sha256": "c706be8b0bae548df020bd365f49d57364a84b808bc8f463e0ab7ec1b176213f",
+      "replacements": [
+        {
+          "before": "import React from 'react';",
+          "after": "import React from 'react';\nimport { useWindowLayer } from '../../../../../../window-transition.mjs';"
+        },
+        {
+          "before": "    const [modelGroup, setModelGroup] = React.useState(undefined);",
+          "after": "    const [modelGroup, setModelGroup] = React.useState(undefined);\n    useWindowLayer('detail', step, step === 'look' ? lookPane : null,\n        step === 'model' ? modelGroup : null, step === 'model' && workspaceOpen);"
+        }
+      ]
+    },
+    {
+      "package": "@deepseek-harness-tui/dsh-tui",
+      "version": "0.15.0",
+      "path": "lib/types/dsh-adapter/channel/command-completions.js",
+      "sha256": "b71658f5ae46e3d806f0177356d0e32165ad6d74d30a811f4a779f88d1e57fd5",
+      "replacements": [
+        {
+          "before": "lang === 'zh' ? 'sugg-lang-zh-desc' : 'sugg-lang-en-desc'",
+          "after": "`sugg-lang-${lang}-desc`"
+        }
+      ]
+    },
+    {
+      "package": "@deepseek-harness-tui/dsh-tui",
+      "version": "0.15.0",
+      "path": "lib/types/dsh-adapter/channel/model-actions.js",
+      "sha256": "3ac82d0048cc2545eda54955835a2a674a0979dfa64f9fd2268e14bd6be1a5ef",
+      "replacements": [
+        {
+          "before": "const localized = getLang() === 'en';",
+          "after": "const localized = getLang() !== 'zh';"
+        }
+      ]
+    },
+    {
+      "package": "dsh-working-activity",
+      "version": "0.5.1",
+      "path": "lib/types/phrases.js",
+      "sha256": "ba3936606b61294b757649a13e33bfb5981190f883bd672a971131df92ec16e5",
+      "replacements": [
+        {
+          "before": "import { langNow } from './lang.js';",
+          "after": "import { langNow as activeLanguage } from './lang.js';\n// These optional quip pools are available in English and Chinese.\nconst langNow = () => activeLanguage() === 'zh' ? 'zh' : 'en';"
         }
       ]
     }

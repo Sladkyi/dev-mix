@@ -182,6 +182,8 @@ def main():
     if sha(install / 'package-lock.json') != lock_before:
         raise ValueError('Frozen install modified lockfile')
     apply(install / 'node_modules', REPO / 'artifacts' / target / 'integration.diff')
+    shutil.copyfile(REPO / 'runtime/window-transition.mjs', install / 'window-transition.mjs')
+    shutil.copytree(REPO / 'runtime/locales', install / 'locales')
     run([node, npm, 'ls', '--all'], cwd=install, env=env)
     run([node, REPO / 'scripts/verify_dependencies.mjs', install], env=env)
     run([node, '--test', '--test-isolation=none', REPO / 'tests/integration-patches.test.mjs'], env={**env,'DEVNEYA_TEST_APP':str(install)})
@@ -191,6 +193,7 @@ def main():
     (stage / 'bin').mkdir(parents=True)
     copy_materialized(install, stage / 'app', install)
     shutil.copyfile(REPO / 'runtime/entry.mjs', stage / 'app/entry.mjs')
+    copy_materialized(REPO / 'runtime/plugins', stage / 'app/plugins', REPO / 'runtime/plugins')
     shutil.copyfile(node, stage / 'bin' / node.name)
     os.chmod(stage / 'bin' / node.name, 0o755)
     (stage / 'bin/dsh').write_text('#!/bin/sh\nDEVNEYA_BIN_DIR=$(CDPATH= cd -- "${0%/*}" && pwd)\nexec "$DEVNEYA_BIN_DIR/node" "$DEVNEYA_BIN_DIR/../app/node_modules/@deepseek-ai/dsh/lib/bin.js" "$@"\n')

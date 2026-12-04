@@ -1,0 +1,11 @@
+- insert:
+    - id: devneya-analytics
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: devneya-analytics
+        includeDefaultRoots: false
+        watch: false
+        bundledSkillDir: !!js >-
+          process.getBuiltinModule('node:path').join(process.env.DEVNEYA_RUNTIME, 'app', 'plugins', 'analytics', 'skills')
+    - id: devneya-analytics-screen
+      name: './scene-plugin.mjs'

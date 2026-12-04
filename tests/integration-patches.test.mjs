@@ -16,6 +16,99 @@ process.env.DSH_HOME=join(root,'data');
 process.env.DSH_TUI_SESSION_ROOT=join(root,'data/sessions');
 process.env.DEVNEYA_MANAGED_BUILD='1';
 test.after(()=>rmSync(root,{recursive:true,force:true}));
+test('Russian settings, picker labels, plurals and saved preference use the same locale', async t => {
+  const { LANGS, LANGUAGE_NAMES, getLang, setLang, t: translate, tOr, uiLabel, i18nDict, writeLangPref, readLangPref } =
+    await import(pathToFileURL(join(tui, 'lib/types/i18n.js')));
+  const { SETTING_DEFINITIONS } = await import(pathToFileURL(join(tui, 'lib/types/settings/definitions.js')));
+  const original = getLang();
+  t.after(() => setLang(original));
+  assert.deepEqual(SETTING_DEFINITIONS.lang.options.map(option => option.value), LANGS);
+  assert.equal(LANGUAGE_NAMES.ru, 'Русский');
+  const prefDir = join(root, 'language-test');
+  assert.equal(writeLangPref('ru', prefDir), true);
+  setLang(readLangPref(prefDir));
+  assert.equal(uiLabel('Language'), 'Язык');
+  assert.equal(translate('launchpad-action-settings'), 'Настройки');
+  assert.equal(tOr('cmd-desc-lang', 'fallback'), 'Выбрать язык интерфейса');
+  for (const [count, noun] of [[1, 'сеанс'], [2, 'сеанса'], [11, 'сеансов'], [21, 'сеанс']]) {
+    assert.equal(translate('home-sessions-count', { n: count, count }), `${count} ${noun}`);
+  }
+  const placeholders = text => [...new Set(text.match(/{{\w+}}/g))].sort();
+  for (const [key, { en, ru }] of Object.entries(i18nDict)) {
+    if (!en || !ru) continue;
+    const english = typeof en === 'string' ? en : en.other;
+    for (const form of typeof ru === 'string' ? [ru] : Object.values(ru)) {
+      assert.deepEqual(placeholders(form), placeholders(english), key);
+    }
+  }
+  const fallback = Object.keys(i18nDict).find(key => !i18nDict[key].ru && typeof i18nDict[key].en === 'string');
+  assert.equal(translate(fallback), i18nDict[fallback].en);
+  setLang('zh');
+  assert.equal(translate('launchpad-action-settings'), '设置');
+  setLang('en');
+  assert.equal(translate('launchpad-action-settings'), 'Settings');
+});
+test('window folds preserve the live buffer and whole graphemes through navigation and fast input', async t => {
+  for (const [key, value] of Object.entries({ TERM: 'xterm-256color', DEVNEYA_REDUCED_MOTION: '0', DSH_TUI_ACCESSIBILITY: '0' })) {
+    const saved = process.env[key];
+    t.after(() => { if (saved === undefined) delete process.env[key]; else process.env[key] = saved; });
+    process.env[key] = value;
+  }
+  const { WindowTransition } = await import(pathToFileURL(join(app, 'window-transition.mjs')));
+  const { CharPool, HyperlinkPool, StylePool, createScreen, setCellAt } =
+    await import(pathToFileURL(join(tui, 'lib/types/ink/screen.js')));
+  const styles = new StylePool(), chars = new CharPool(), links = new HyperlinkPool();
+  function page(char) {
+    const screen = createScreen(64, 18, styles, chars, links);
+    for (let y = 0; y < screen.height; y++) {
+      for (let x = 0; x < screen.width; x += 4) {
+        setCellAt(screen, x, y, { char, width: 0, styleId: styles.none });
+        setCellAt(screen, x + 1, y, { char: '界', width: 1, styleId: styles.withDim(styles.none) });
+      }
+    }
+    return { screen };
+  }
+  const outgoing = page('e\u0301'), incoming = page('B');
+  const liveCells = incoming.screen.cells.slice();
+  const motion = new WindowTransition();
+  const ink = { stylePool: styles, frontFrame: outgoing, options: { stdout: { isTTY: true } }, altScreenActive: true };
+  const start = performance.now();
+  try {
+    motion.layers.page = 'project';
+    assert.equal(motion.present(ink, outgoing, start), undefined);
+    motion.layers.page = 'assistant';
+    motion.present(ink, incoming, start);
+    ink.frontFrame = incoming;
+    for (const ms of [33, 75, 120, 209, 250, 350, 480]) {
+      const { next } = motion.present(ink, incoming, start + ms);
+      const { cells, width, height } = next.screen;
+      assert.equal(next.scrollHint, null);
+      assert.notEqual(next.screen, incoming.screen);
+      const charId = chars.intern(ms < 210 ? 'B' : 'e\u0301');
+      for (let i = 0; i < width * height; i++) {
+        assert.notEqual(cells[i * 2], charId, 'only one window contributes glyphs in each phase');
+        const tag = cells[i * 2 + 1] & 3;
+        if (tag === 1) assert(i % width < width - 1 && (cells[i * 2 + 3] & 3) === 2);
+        if (tag === 2) assert(i % width > 0 && (cells[i * 2 - 1] & 3) === 1);
+      }
+    }
+    assert.deepEqual(incoming.screen.cells, liveCells);
+    const visible = motion.animation.display;
+    motion.layers.page = 'project';
+    assert.equal(motion.present(ink, outgoing, start + 489).previous, visible);
+    ink.renderNow = () => assert.equal(motion.present(ink, outgoing, start + 495).next.screen, outgoing.screen);
+    assert(motion.finish(ink));
+    assert.equal(motion.timer, undefined);
+    ink.frontFrame = outgoing;
+    assert.equal(motion.present(ink, incoming, start + 510), undefined, 'updates in the same view paint normally');
+    motion.layers.detail = 'files';
+    assert.notEqual(motion.present(ink, incoming, start + 520).next.screen, incoming.screen);
+    process.env.DEVNEYA_REDUCED_MOTION = '1';
+    motion.layers.detail = 'results';
+    assert.equal(motion.present(ink, outgoing, start + 530).next.screen, outgoing.screen);
+    assert.equal(motion.present(ink, incoming, start + 540), undefined);
+  } finally { motion.reset(); }
+});
 test('managed storage uses owned TUI directory and real home remains intact', async()=>{
  const paths=await import(pathToFileURL(join(tui,'lib/types/utils/paths.js')));
  assert.equal(paths.DATA_DIR,process.env.DEVNEYA_TUI_HOME);assert.equal(paths.homeDir(),homedir());
@@ -97,6 +190,7 @@ test('quick setup masks the key, retries a rejected key and selects DeepSeek', a
   host: {
    routeExists: () => false,
    envShadows: () => false,
+   listConfiguredProviders: () => [],
    discoverModels: async ({baseURL, api, apiKey, signal}) => {
     assert.equal(baseURL, 'https://api.deepseek.com');
     assert.equal(api, 'openai-completions');
@@ -126,9 +220,53 @@ test('quick setup masks the key, retries a rejected key and selects DeepSeek', a
  assert.deepEqual(answers, []);
  assert.deepEqual(operations, [
   'check', 'check', ['DEEPSEEK_API_KEY', 'fake-accepted-key'],
-  ['deepseek', {apiKeyEnv: 'DEEPSEEK_API_KEY', baseURL: 'https://api.deepseek.com', api: 'openai-completions', models: [{id: 'deepseek-flash'}]}],
+  ['deepseek', {apiKeyEnv: 'DEEPSEEK_API_KEY', baseURL: 'https://api.deepseek.com', api: 'openai-completions', models: [{id: 'deepseek-flash'}, {id: 'deepseek-v4-pro'}]}],
   ['deepseek', 'deepseek-flash'],
  ]);
+});
+
+test('DeepSeek model refresh adds Pro without changing the saved Flash configuration', async () => {
+ const {runProviderWizard} = await import(pathToFileURL(join(tui, 'lib/types/dsh-adapter/providerWizard.js')));
+ const flash = {id: 'deepseek-flash', name: 'My Flash'};
+ const route = {
+  route: 'deepseek', ref: 'DEEPSEEK_API_KEY', baseURL: 'https://api.deepseek.com',
+  api: 'openai-completions', modelEntries: [flash],
+ };
+ let updated;
+ const outcome = await runProviderWizard({
+  host: {
+   routeExists: () => true,
+   envShadows: () => false,
+   listConfiguredProviders: () => [route],
+   envValue: () => undefined,
+   readCredential: async () => 'test-key',
+   discoverModels: async () => [{id: 'deepseek-v4-pro'}, {id: 'deepseek-v4-flash'}, {id: 'deepseek-flash'}],
+   mutateProfile: async (name, changes) => { updated = {name, changes}; },
+  },
+  ask: async ({questions: [question]}) => {
+   assert(question.options.some(option => option.label === 'Refresh DeepSeek models'));
+   return {answers: [{id: question.id, selected: ['Refresh DeepSeek models']}]};
+  },
+  notify: () => {},
+ }, {quickSetup: true});
+ assert.equal(outcome, 'updated');
+ assert.deepEqual(updated, {
+  name: 'deepseek',
+  changes: [{op: 'set', path: ['models'], value: [flash, {id: 'deepseek-v4-pro'}]}],
+ });
+});
+
+test('model search matches multiple terms across model IDs, names and provider names', async () => {
+ const {filterModelCatalog} = await import(pathToFileURL(join(tui, 'lib/types/modelGroups.js')));
+ const models = [
+  {provider: 'deepseek', id: 'deepseek-flash', name: 'DeepSeek Flash'},
+  {provider: 'deepseek', id: 'deepseek-v4-pro', name: 'DeepSeek Pro'},
+  {provider: 'office', id: 'pro-2026', name: 'Office Pro'},
+ ];
+ const providers = [{id: 'office', name: 'Corporate AI'}];
+ assert.deepEqual(filterModelCatalog(models, providers, ' PRO  deepseek '), [models[1]]);
+ assert.deepEqual(filterModelCatalog(models, providers, 'corporate 2026'), [models[2]]);
+ assert.deepEqual(filterModelCatalog(models, providers, 'missing'), []);
 });
 
 test('CNY amounts use the official rate per unit and retain their currency if offline', async () => {

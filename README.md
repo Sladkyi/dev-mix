@@ -30,6 +30,10 @@ The current directory becomes the workspace. First launch does not download pack
 
 The development build opens a provider picker on first launch. Choose **DeepSeek** and paste your API key. devneya checks the connection, saves the key locally and selects an available model. Choose **Other provider** to configure a different endpoint, or **Skip for now** to explore the TUI offline. Use `/setup` to reopen setup.
 
+The development build starts in English. Open **Settings → Appearance → Language** and press **→** to select **Русский**, or enter `/lang ru` from the prompt. The interface switches immediately and remembers your choice. Enter `/lang en` to return to English.
+
+Press **Alt+M** or use `/model` to switch models. Type a model or provider name to filter, then press **Enter** or click a result. Recently used models appear first. If an older DeepSeek setup only lists Flash, open `/setup` and choose **Refresh DeepSeek models** once.
+
 In the development build, DeepSeek amounts in CNY are shown in RUB using the [Bank of Russia's daily rate](https://www.cbr.ru/currency_base/daily/) when available. If the rate cannot be fetched, amounts are shown in CNY.
 
 ## Upstream rebuilds
@@ -51,6 +55,54 @@ devneya repair
 ```
 
 `--cwd DIR` chooses the project workspace. Without it, devneya uses the current directory. `--resume ID` resumes a saved session by ID. In the TUI, `/resume` opens the session browser so you can select a saved session. `doctor` reports embedded versions, platform, application paths, missing optional tools, and validation problems. `doctor --json` writes the same diagnostics in JSON without exposing credentials. `repair` rebuilds the extracted application runtime from the copy embedded in the executable; it preserves profiles, credentials, preferences, and sessions.
+
+## Analytics plugin
+
+Open `/analytics` to get a dedicated full-screen workspace. Browse project folders with the arrow keys or mouse, or type to filter the current folder. Highlight a UTF-8 CSV or TSV file to preview it locally. Press **Enter** to choose the file, select an analysis type, and use **Tab** to fill in its fields. Select **Run analysis** to send the file path and parameters to your selected model and view the result in chat. The preview itself stays local. Use **Esc** to go back.
+
+Open `/skills` to browse the same workflows, or invoke one directly with the task and any relevant workspace files.
+
+```text
+/analytics-data-quality Check sales.csv for missing values and duplicate order IDs
+/analytics-kpi Compare weekly conversion in funnel.csv using orders / visits
+/analytics-report Turn the findings in analysis.md into a brief for the product team
+```
+
+The workflows start when selected by the user and use the session's normal tools and approval settings. Each bundled plugin has its own directory under [`runtime/plugins`](runtime/plugins/) containing a DSH `cordis.patch.yml` and the files it uses. The build embeds these directories, and the launcher supplies their patches to DSH at startup, including for previously initialized profiles.
+
+### Build a business process diagram
+
+In `/analytics`, press **Ctrl+D** to create the bundled [synthetic service-request log](runtime/plugins/analytics/examples/service-requests.csv) in the current folder. Press **Enter** on **Build BPMN locally**. The example contains eight requests and three observed routes, including a refusal and a return for clarification. It works offline without a model or YouGile account.
+
+For your own data, select a CSV or TSV and choose **Business process (BPMN)**. Supply one row per event with a case ID, activity and timestamp. The form recognizes `case_id` / `task_id`, `activity` / `status`, and `timestamp` / `changed_at`. Enter a column's exact header to override detection. Timestamps need a date, time and zone, e.g. `2026-03-02T09:00:00+03:00`. A board export needs the status-change history for each task. A snapshot with only its current status can show only that single observation.
+
+The plugin groups events by case, sorts them by time and uses file order to break ties. It reads the full UTF-8 table (up to 4 MiB, 50,000 events, 256 columns, 100 activities and 400 distinct transitions including boundaries). The editable BPMN 2.0 diagram shows observed steps, alternative transitions and loops. Start and end mark the boundaries of each recorded history. The graph combines observations across cases, so a connected path may combine steps from different routes. The report lists actual route frequencies, the median time from first to last observation, cases revisiting a step, and the transition with the longest median interval between events.
+
+The `.bpmn` file is saved beside its source with a numbered suffix when needed. Open it in a BPMN editor. Read the summary again under **/project → Analysis results**.
+
+## Assistant
+
+Open `/assistant` for a full-screen chat with projects and conversation history. Select **New project** to give a project a name. Leave the folder field empty to create a private project under `data/assistant-projects/`, or enter the path to an existing project folder. Chats use the same local history and selected provider as the rest of devneya.
+
+Press **Tab** to move between the message, projects, and conversations. Use **Ctrl+N** for a new conversation in the selected project, **Ctrl+O** for a new project, and **Ctrl+R** to rename the focused project or conversation. Press **Enter** to send, **Shift+Enter** for a new line, and **Esc** to return to the previous screen.
+
+## Project overview
+
+Choose **Project overview** on the launchpad, enter `/project`, or press **Ctrl+G** in Assistant to see the project's chats, files, and analysis results. Use **Ctrl+P** to switch projects and **Tab** to switch sections. Select **New chat** or a saved chat to open Assistant. Select a CSV or TSV under **Files** to open that table directly in Analytics.
+
+When switching windows, project sections, folders, setup steps, or dialogs, the outgoing screen folds into a short ASCII line and the incoming screen opens from the center. The renderer samples terminal cells on a 90 fps clock and skips late frames when output backs up. Typing finishes the transition immediately. Set `DEVNEYA_REDUCED_MOTION=1` for instant switches.
+
+Completed runs submitted from the Analytics screen are saved locally under `data/analysis-results/`. Select a result to read it. Model-assisted results also link to their original chat. Runs completed before this feature appeared remain in their chat history.
+
+## НИИГАЗЭКОНОМИКА
+
+The project overview opens three documentation-based workflows. Each starts its own saved conversation in the selected workspace.
+
+- **1 — Вопрос по проекту.** Ask in your own words, get an answer with citations to the project documents, and ask follow-up questions in the same conversation.
+- **2 — Проверить ошибку.** Describe the actual behavior. The assistant compares it with the original requirements. When the source quotation and discrepancy support confirmation, select **Ctrl+B** to draft a ticket in chat using the project template or the built-in fields.
+- **3 — Пройти тест-кейс.** Describe what to test. The assistant builds a checklist from the documented requirements. Report each observation in writing, or type `/image path/to/screenshot.png` and press **Enter** to stage the screenshot. Press **Enter** again to submit it, with optional text. The selected model must accept image input. Use **Ctrl+←/→** to select a step. Each observation is marked pass, fail, or unclear, and the checklist survives a restart.
+
+Keep the original requirements and any bug template in the selected project. Confirmation and checklist steps require a quotation from a local UTF-8 text document. Workflow state is saved under `data/project-workflows/` in the application root.
 
 ## Application data
 
