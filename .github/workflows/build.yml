@@ -39,6 +39,7 @@ jobs:
           node --test --test-isolation=none tests/mock-provider.test.mjs tests/terminal-screen.test.mjs
           tests/terminal-replies.test.mjs tests/analytics-tables.test.mjs tests/assistant-editor.test.mjs
           tests/analysis-results.test.mjs tests/project-workflows.test.mjs tests/analytics-bpmn.test.mjs
+          tests/privacy.test.mjs
       - name: Assemble checked native corresponding sources
         run: python scripts/source_bundle.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

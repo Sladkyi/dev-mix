@@ -194,6 +194,7 @@ def main():
     copy_materialized(install, stage / 'app', install)
     shutil.copyfile(REPO / 'runtime/entry.mjs', stage / 'app/entry.mjs')
     copy_materialized(REPO / 'runtime/plugins', stage / 'app/plugins', REPO / 'runtime/plugins')
+    copy_materialized(REPO / 'runtime/privacy', stage / 'app/privacy', REPO / 'runtime/privacy')
     shutil.copyfile(node, stage / 'bin' / node.name)
     os.chmod(stage / 'bin' / node.name, 0o755)
     (stage / 'bin/dsh').write_text('#!/bin/sh\nDEVNEYA_BIN_DIR=$(CDPATH= cd -- "${0%/*}" && pwd)\nexec "$DEVNEYA_BIN_DIR/node" "$DEVNEYA_BIN_DIR/../app/node_modules/@deepseek-ai/dsh/lib/bin.js" "$@"\n')

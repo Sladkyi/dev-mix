@@ -121,7 +121,9 @@ func run(o Options, stdout, stderr io.Writer) int {
 		return 1
 	}
 	args := []string{filepath.Join(dir, "app", "entry.mjs")}
-	if o.Resume != "" {
+	if o.Command == "privacy" {
+		args = append([]string{filepath.Join(dir, "app", "privacy", "cli.mjs")}, o.PrivacyArgs...)
+	} else if o.Resume != "" {
 		args = append(args, "--resume", o.Resume)
 	}
 	code, err := startNode(node, args, env, o.CWD)

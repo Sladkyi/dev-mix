@@ -44,10 +44,11 @@ The workflow verifies the upstream source tags and distribution patch inputs bef
 
 ## Commands
 
-The v0.1.0 command line is:
+The command line includes the following modes.
 
 ```text
 devneya [--cwd DIR] [--resume ID]
+devneya privacy [--init | --preview] [--file FILE] [--config FILE]
 devneya --version
 devneya --help
 devneya doctor [--json]
@@ -55,6 +56,28 @@ devneya repair
 ```
 
 `--cwd DIR` chooses the project workspace. Without it, devneya uses the current directory. `--resume ID` resumes a saved session by ID. In the TUI, `/resume` opens the session browser so you can select a saved session. `doctor` reports embedded versions, platform, application paths, missing optional tools, and validation problems. `doctor --json` writes the same diagnostics in JSON without exposing credentials. `repair` rebuilds the extracted application runtime from the copy embedded in the executable; it preserves profiles, credentials, preferences, and sessions.
+
+## Protected text requests
+
+`devneya privacy` sends a single pseudonymized text request to an OpenAI-compatible Chat Completions provider. It asks a local Ollama model to find sensitive spans after masking known values. The cloud response carries temporary aliases. devneya restores exact aliases in the local output from a map kept in memory for that request.
+
+Load the detector on your local Ollama server and initialize the configuration.
+
+```bash
+ollama pull qwen2.5:1.5b
+devneya privacy --init
+```
+
+In `DEVNEYA_HOME/privacy.json`, `detector.url` points to Ollama, including the Windows host of a WSL session if Ollama runs there. `provider.url` points to the chosen API base, such as `https://api.example.com/v1`, and `provider.model` is its model ID. Set the API key in the environment variable named by `provider.keyEnv`. Add literal company names, codes and phrases to `sensitiveTerms`. Use `localOnlyTerms` for phrases that should stop external processing entirely. `--config FILE` selects an explicit configuration file.
+
+```bash
+devneya privacy --preview --file prompt.txt
+devneya privacy --file prompt.txt
+```
+
+`--preview` runs the detector and prints the masked input locally. It works before the answer provider is configured. Pipe UTF-8 text on stdin or pass a file of up to 12 KiB, including pipe-separated or tab-separated tables. Tables with recognized headers mask identifiers, contacts and amounts. Masked amounts are opaque to the remote model, so arithmetic on those values belongs in local code. The detector selects from literal fragments in small blocks. If a valid result stays unanchored after a local retry, devneya masks that whole block. Credential patterns are permanently redacted. Model failures and local-only matches stop before sending anything to the answer provider.
+
+This mode uses its own text request path outside the interactive chat session. The detector can miss unlisted sensitive facts. Use the preview and add project-specific terms before sending confidential text.
 
 ## Analytics plugin
 

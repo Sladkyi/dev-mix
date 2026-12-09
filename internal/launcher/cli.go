@@ -10,6 +10,7 @@ import (
 const Help = `devneya — DSH and Chimney with an embedded application runtime
 Usage:
   devneya [--cwd DIRECTORY] [--resume SESSION_ID]
+  devneya privacy [--init | --preview] [--file FILE] [--config FILE]
   devneya --version
   devneya --help
   devneya doctor [--json]
@@ -20,10 +21,11 @@ Updates: https://github.com/Devneya/tui/releases
 `
 
 type Options struct {
-	Command string
-	CWD     string
-	Resume  string
-	JSON    bool
+	Command     string
+	CWD         string
+	Resume      string
+	JSON        bool
+	PrivacyArgs []string
 }
 
 func Parse(args []string, cwd string) (Options, error) {
@@ -43,6 +45,9 @@ func Parse(args []string, cwd string) (Options, error) {
 			} else if len(args) != 1 {
 				return o, fmt.Errorf("usage: devneya doctor [--json]")
 			}
+			return o, nil
+		case "privacy":
+			o.Command, o.PrivacyArgs = "privacy", args[1:]
 			return o, nil
 		}
 	}
